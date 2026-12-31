@@ -1,5 +1,7 @@
 <div align="center">
 
+![IMMERSIVE RELOAD: Lucia kneels beside a truck and loads a magazine into her rifle at sunset](docs/title.jpg)
+
 # Immersive Reload
 
 **Set how fast each gun reloads in GTA VI story mode, and let a reload go wrong now and then.**
