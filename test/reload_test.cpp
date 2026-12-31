@@ -1,4 +1,4 @@
-// Plays whole reloads against fake_game.cpp (built as ViceHook.dll). reload_test <folder with ViceHook.dll, ReloadSpeed.asi and ReloadSpeed.ini>
+// Plays whole reloads against fake_game.cpp (built as ViceHook.dll). reload_test <folder with ViceHook.dll, ImmersiveReload.asi and ImmersiveReload.ini>
 #define NOMINMAX
 #include <windows.h>
 #include <algorithm>
@@ -53,11 +53,11 @@ static double reload(int rounds) {  // seconds it took
 }
 static void start() {
     g_rows.clear(); var<char[1 << 16]>("g_log")[0] = 0;
-    mod = LoadLibraryW((g_dir + L"ReloadSpeed.asi").c_str()); static KeroseneApiV1 a; a = api();
+    mod = LoadLibraryW((g_dir + L"ImmersiveReload.asi").c_str()); static KeroseneApiV1 a; a = api();
     if (!mod || ((int32_t(KEROSENE_CALL*)(const KeroseneApiV1*))GetProcAddress(mod, "kerosene_addon_init"))(&a) != 0) { printf("BAD  doesn't start\n"); exit(9); }
     frames(100);
 }
-static void stop() { fn<void (*)()>("leave")(); ((void(KEROSENE_CALL*)())GetProcAddress(mod, "kerosene_addon_shutdown"))(); FreeLibrary(mod); check(!GetModuleHandleW(L"ReloadSpeed.asi"), "unloads"); }
+static void stop() { fn<void (*)()>("leave")(); ((void(KEROSENE_CALL*)())GetProcAddress(mod, "kerosene_addon_shutdown"))(); FreeLibrary(mod); check(!GetModuleHandleW(L"ImmersiveReload.asi"), "unloads"); }
 static std::string log() { return fn<char*>("g_log"); }
 static int count(const std::string& s, const char* w) { int n = 0; for (size_t p = s.find(w); p != s.npos; p = s.find(w, p + 1)) ++n; return n; }
 
@@ -86,7 +86,7 @@ static LONG CALLBACK crashed(EXCEPTION_POINTERS* e) {  // where, as an offset in
 }
 int wmain(int, wchar_t** v) {
     setvbuf(stdout, nullptr, _IONBF, 0); SetUnhandledExceptionFilter((LPTOP_LEVEL_EXCEPTION_FILTER)crashed);
-    g_dir = std::wstring(v[1]) + L"\\"; const std::wstring ini = g_dir + L"ReloadSpeed.ini";
+    g_dir = std::wstring(v[1]) + L"\\"; const std::wstring ini = g_dir + L"ImmersiveReload.ini";
     vh = LoadLibraryW((g_dir + L"ViceHook.dll").c_str()); if (!vh) return 9;
     auto save = fn<void (*)(int)>("loadSave"); fn<void* (*)()>("getGameBase")();
     WritePrivateProfileStringW(L"general", L"fumble_chance", L"0", ini.c_str());
@@ -96,7 +96,7 @@ int wmain(int, wchar_t** v) {
     hold(duke); check(untouched() && time_(0, in0) == 1.55f, "at 100 % the game's own times exactly");
     const double normal = reload(0); check(about(normal, 2.4, 0.08) && together(), "a clean reload", num(normal));
     set("Duke 556", 50); frames(100); check(dukeAt(2), "50 %: every step twice as long, nothing else"); double t = reload(0); check(about(t, 2 * normal, 0.1) && together() && steady(), "the reload too, gun and hands together", num(t)); check(about(time_(0, in0, 0, 1), 1.55, 1e-4) && clean(), "somebody else with the same gun: the game's speed");
-    check(log().find("4.") != std::string::npos && log().find("4.80 s planned (steps 3.") != std::string::npos, "the log has the plan and the steps", log().substr(log().rfind("[ReloadSpeed] reload Duke")).substr(0, 130));
+    check(log().find("4.") != std::string::npos && log().find("4.80 s planned (steps 3.") != std::string::npos, "the log has the plan and the steps", log().substr(log().rfind("[ImmersiveReload] reload Duke")).substr(0, 130));
     set("Duke 556", 300); frames(100); t = reload(0); check(about(t, normal / 3, 0.08) && together(), "300 %: a third", num(t)); set("Duke 556", 25); frames(100); t = reload(0); check(about(t, 9.6, 0.1) && together(), "25 %: four times", num(t)); set("Duke 556", 50);
     set("All Guns", 200); frames(100); check(untouched(), "All Guns at 200 % on top of 50 %: the game's times"); check(says("Speed") == "100%", "the menu says so");
     set("Duke 556", 100); set("All Guns", 100); set("Vom Feuer VF5", 150); frames(100);
@@ -123,7 +123,7 @@ int wmain(int, wchar_t** v) {
     for (int i = 0; i < 20; ++i) { t = reload(0) - normal; lo = t < lo ? t : lo; hi = t > hi ? t : hi; if (t > 0.3) ++n; worstEnd = (std::max)(worstEnd, (std::max)(var<double>("g_handsLeft"), var<double>("g_gunLeft"))); slow = (std::min)(slow, var<double>("g_slowest")); right = right && untouched() && pace() == 1.0f; still = still && steady(); apart = (std::max)(apart, var<double>("g_apart")); }
     check(n == 20, "chance 100: 20 of 20"); check(lo > 0.4 && hi < 1.0 && hi - lo > 0.15, "each costs 0.5 to 0.9 s, and not always the same", num(lo) + " to " + num(hi)); check(slow < 0, "the hand goes back", num(slow)); check(var<double>("g_pulled") > 0.015 && var<double>("g_pulled") < 0.05, "by about 4 cm", num(var<double>("g_pulled"))); check(var<double>("g_wristMost") > 2 && var<double>("g_wristMost") <= 6.01 && !var<int>("g_wristSet"), "the wrist turns softly, and is let go", num(var<double>("g_wristMost"))); check(worstEnd < 0.04, "gun and hands end with the step", num(worstEnd));
     check(right, "after each one the times and the pace are as before"); check(still, "the hand stays where it stopped: no jump to another part of the movement", num(apart)); check(var<int>("g_rounds") == 30, "and the gun is loaded"); check(says("Last Reload").find("fumbled") != std::string::npos, "the menu says so", says("Last Reload"));
-    check(log().find("with a fumble (steps") != std::string::npos, "the log too", log().substr(log().rfind("[ReloadSpeed] fumble")).substr(0, 260));
+    check(log().find("with a fumble (steps") != std::string::npos, "the log too", log().substr(log().rfind("[ImmersiveReload] fumble")).substr(0, 260));
     set("Fumble Motion", 1); frames(100); lo = 99; hi = 0; for (int i = 0; i < 20; ++i) { t = reload(0) - normal; lo = t < lo ? t : lo; hi = t > hi ? t : hi; check(together() && steady() && untouched() && pace() == 1.0f && var<double>("g_pulled") < 0.001 && var<double>("g_wristMost") == 0, "Stops Short", num(t)); } check(lo > 0.4 && hi < 1.05, "Stops Short: costs the same", num(lo) + " to " + num(hi));
     for (int m = 0; m < 2; ++m) for (int cost : {200, 700, 3000}) for (int p : {25, 100, 300}) { set("Fumble Motion", m); set("Time Lost", cost); set("Duke 556", p); frames(100); t = reload(0) - 2.4 * 100 / p; const double c = cost / 1000.0; check(t > c * 0.7 - 0.09 && t < c * 1.3 + 0.15 && together() && steady(), "any speed and any time lost", (m ? "stops, " : "tries again, ") + num(cost) + " ms at " + num(p) + " %: +" + num(t) + " s, off by " + num((std::max)(var<double>("g_handsLeft"), var<double>("g_gunLeft")))); }
     set("Fumble Motion", 0); set("Duke 556", 100); set("Time Lost", 700); frames(100); t = reload(12) - 2.1; check(about(t, 0.7, 0.35) && together(), "a part-full magazine can go wrong at once", num(t));
@@ -150,7 +150,7 @@ int wmain(int, wchar_t** v) {
     set("Combat Stress", 1); var<int>("g_foe") = 0; frames(300); n = var<int>("g_asked"); frames(100); n = var<int>("g_asked") - n; check(n >= 5 && n <= 9, "asked about twice a second", num(n));
     var<int>("g_badList") = 1; frames(300); check(says("Chance Now") == "100%", "a list that can't be read is nobody"); var<int>("g_badList") = 0; set("Chance", 100);
 
-    puts("-- other guns and answers"); start(); hold(gorse); set("Chance", 0); frames(100); const double shells = reload(2); check(about(shells, 2.8, 0.2) && log().find("s planned (steps 0.") != std::string::npos && count(log().substr(log().rfind("(steps")), " + ") == 4, "shell by shell", log().substr(log().rfind("[ReloadSpeed] reload")).substr(0, 170));
+    puts("-- other guns and answers"); start(); hold(gorse); set("Chance", 0); frames(100); const double shells = reload(2); check(about(shells, 2.8, 0.2) && log().find("s planned (steps 0.") != std::string::npos && count(log().substr(log().rfind("(steps")), " + ") == 4, "shell by shell", log().substr(log().rfind("[ImmersiveReload] reload")).substr(0, 170));
     set("Chance", 100); frames(100); t = reload(2); check(t > shells + 0.3 && t < shells + 1.1 && together(), "one fumble with the first shell", num(shells) + " s, then " + num(t)); check(var<int>("g_rounds") == 6, "all six are in"); set("Fortune & Son Gorse 425", 200); set("Chance", 0); frames(100); check(about(reload(2), shells / 2, 0.2), "and at double speed");
     hold(duke); set("Chance", 100); frames(100); fn<float& (*)()>("pace")() = 1.1f; reload(0); check(pace() == 1.1f && untouched(), "another mod changes the pace: it is left alone"); check(log().find("can't be stopped") != std::string::npos, "and the log says so"); fn<float& (*)()>("pace")() = 1.0f;
     var<int>("g_deaf") = 1; t = reload(0); check(about(t, normal + 0.7, 0.35), "hands that don't look again: the reload still ends", num(t)); var<int>("g_deaf") = 0;

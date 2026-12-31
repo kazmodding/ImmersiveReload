@@ -1,5 +1,5 @@
 @echo off
-rem Builds ReloadSpeed.asi into build\ with MSVC (Visual Studio Build Tools) or MinGW-w64 g++.
+rem Builds ImmersiveReload.asi into build\ with MSVC (Visual Studio Build Tools) or MinGW-w64 g++.
 setlocal
 cd /d "%~dp0"
 if not exist build mkdir build
@@ -22,14 +22,14 @@ echo No C++ compiler found. Install Visual Studio Build Tools (C++ workload) or 
 exit /b 1
 
 :msvc
-cl /nologo /std:c++17 /utf-8 /O2 /EHsc /MT /W4 /LD src\ReloadSpeed.cpp /Fo:build\ /Fe:build\ReloadSpeed.asi user32.lib kernel32.lib /link /NOLOGO
+cl /nologo /std:c++17 /utf-8 /O2 /EHsc /MT /W4 /LD src\ImmersiveReload.cpp /Fo:build\ /Fe:build\ImmersiveReload.asi user32.lib kernel32.lib /link /NOLOGO
 if errorlevel 1 exit /b 1
 goto done
 
 :mingw
-g++ -std=c++17 -O2 -Wall -shared -static -static-libgcc -static-libstdc++ -o build\ReloadSpeed.asi src\ReloadSpeed.cpp
+g++ -std=c++17 -O2 -Wall -shared -static -static-libgcc -static-libstdc++ -o build\ImmersiveReload.asi src\ImmersiveReload.cpp
 if errorlevel 1 exit /b 1
 
 :done
-copy /y ReloadSpeed.ini build\ReloadSpeed.ini >nul
-echo Built build\ReloadSpeed.asi
+copy /y ImmersiveReload.ini build\ImmersiveReload.ini >nul
+echo Built build\ImmersiveReload.asi

@@ -1,6 +1,6 @@
 ---
 name: Something went wrong
-about: A problem with Reload Speed in the game
+about: A problem with Immersive Reload in the game
 title: ""
 labels: bug
 ---
@@ -15,7 +15,7 @@ labels: bug
 - Combat Stress: on / off, and Chance Now:
 
 **Versions**
-- Reload Speed:
+- Immersive Reload:
 - Kerosene and ViceHook:
 - larp (or none):
 - Game build (1.0.2.1 is the supported one):

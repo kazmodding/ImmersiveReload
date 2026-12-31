@@ -176,7 +176,7 @@ static bool stand() {
                                 sizeof(kHandPaceBytes)) > 0 &&
                 vh::hookInstall(g_module, reinterpret_cast<void*>(g_base + kGunPaces), reinterpret_cast<void*>(onGunPaces), reinterpret_cast<void**>(&g_gunPaces), kGunPacesBytes,
                                 sizeof(kGunPacesBytes)) > 0;
-    if (id > 0 && !g_canPull && vh::logLine) vh::logLine("[ReloadSpeed] the hand can't go backwards: ViceHook refused a hook. A fumble only waits.");
+    if (id > 0 && !g_canPull && vh::logLine) vh::logLine("[ImmersiveReload] the hand can't go backwards: ViceHook refused a hook. A fumble only waits.");
     return g_hook > 0;
 }
 

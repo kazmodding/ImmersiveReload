@@ -1,12 +1,12 @@
 <div align="center">
 
-# Reload Speed
+# Immersive Reload
 
 **Set how fast each gun reloads in GTA VI story mode, and let a reload go wrong now and then.**
 
 A ViceHook plugin with its own page in [Kerosene](https://kerosene.gg)'s menu · offline only
 
-![Version](https://img.shields.io/badge/version-0.4.0-blue)
+![Version](https://img.shields.io/badge/version-0.4.1-blue)
 ![Game](https://img.shields.io/badge/game-1.0.2.1-lightgrey)
 ![Kerosene](https://img.shields.io/badge/Kerosene-0.15.0-orange)
 ![License](https://img.shields.io/badge/license-GPL--3.0-green)
@@ -31,32 +31,32 @@ A ViceHook plugin with its own page in [Kerosene](https://kerosene.gg)'s menu ·
 |---|---|---|
 | GTA VI | Xbox Series build **1.0.2.1** | Story mode only. With any other build the mod changes nothing |
 | LarpCity with ViceHook | tested on LarpCity 1.4.0 with ViceHook 0.33.0 | Other layers are untested |
-| [Kerosene](https://kerosene.gg) | tested on 0.15.0 | For the menu page. Without it, you change the settings in `ReloadSpeed.ini` |
+| [Kerosene](https://kerosene.gg) | tested on 0.15.0 | For the menu page. Without it, you change the settings in `ImmersiveReload.ini` |
 
 It works beside [FireRate](https://github.com/kazmodding/FireRate).
 
 ## Install
 
 1. Close the game.
-2. Download the [latest release](https://github.com/kazmodding/ReloadSpeed/releases/latest) and copy what is in its `mods` folder,
-   `ReloadSpeed.asi` and `ReloadSpeed.ini`, into your `mods` folder, the one with `ViceHook.dll` in it. Don't put them in a subfolder.
+2. Download the [latest release](https://github.com/kazmodding/ImmersiveReload/releases/latest) and copy what is in its `mods` folder,
+   `ImmersiveReload.asi` and `ImmersiveReload.ini`, into your `mods` folder, the one with `ViceHook.dll` in it. Don't put them in a subfolder.
    You can also [build it yourself](#build-from-source).
 3. Start the game and load your save.
-4. Open Kerosene's menu with **F4** and go to **Addons > Reload Speed**. Draw a gun: **Gun** should show its name.
+4. Open Kerosene's menu with **F4** and go to **Addons > Immersive Reload**. Draw a gun: **Gun** should show its name.
 5. Choose **Fumble the Next Reload** and reload, to see a fumble.
 
-**To update,** close the game and replace only `ReloadSpeed.asi`. Your settings are in `ReloadSpeed.ini`, so keep that file.
+**To update,** close the game and replace only `ImmersiveReload.asi`. Your settings are in `ImmersiveReload.ini`, so keep that file.
 
 ## Uninstall
 
 1. Close the game.
-2. Delete `ReloadSpeed.asi` and `ReloadSpeed.ini` from `mods`.
+2. Delete `ImmersiveReload.asi` and `ImmersiveReload.ini` from `mods`.
 
 Every gun goes back to the game's own reload.
 
 ## The menu
 
-**F4 > Addons > Reload Speed**
+**F4 > Addons > Immersive Reload**
 
 | Row | What it does |
 |---|---|
@@ -75,7 +75,7 @@ Every gun goes back to the game's own reload.
 | Advanced: Fumble Starts Early | Raise it if the magazine is already in when the fumble starts |
 | Advanced: Log Reloads | Writes every reload to `ViceHook.log` |
 
-Changes are written to `ReloadSpeed.ini` a second later. Kerosene's **Turn Everything Off** also switches the mod off, for that session
+Changes are written to `ImmersiveReload.ini` a second later. Kerosene's **Turn Everything Off** also switches the mod off, for that session
 only.
 
 ## Good to know
@@ -89,20 +89,20 @@ only.
 ## What was tested
 
 Everything above was used in the game, but not with every gun. The tests outside the game, in `test\`, last ran in full with 0.2.1.
-They are written for 0.4.0 too, but haven't been run with it yet.
+They are written for 0.4 too, but haven't been run with it yet.
 
 ## If something is wrong
 
-Open `ViceHook.log` in your `mods` folder and look for the lines with `[ReloadSpeed]`.
+Open `ViceHook.log` in your `mods` folder and look for the lines with `[ImmersiveReload]`.
 
 | You see | What it means |
 |---|---|
-| No `[ReloadSpeed]` lines | `ReloadSpeed.asi` isn't in `mods`. Copy it there and restart the game |
+| No `[ImmersiveReload]` lines | `ImmersiveReload.asi` isn't in `mods`. Copy it there and restart the game |
 | `this game version isn't known` | This game build isn't supported |
 | Speed says `not found for this gun` or `can't be changed` | Another mod may have changed the same thing |
 | `the hand can't go backwards` | ViceHook refused part of the mod. A fumble only waits |
 
-If that doesn't help, [open an issue](https://github.com/kazmodding/ReloadSpeed/issues). Look through the log first and take out
+If that doesn't help, [open an issue](https://github.com/kazmodding/ImmersiveReload/issues). Look through the log first and take out
 anything personal, such as your user name in a folder's path.
 
 ## How it works
@@ -131,15 +131,15 @@ With 0.2.0 and 0.2.1, empty magazine:
 | AdB FRA, fumbled | 55% | 4.49 and 4.88 s | 4.70 and 5.10 s |
 | Schlamm DRX, fumbled | 100% | 2.48 and 2.51 s | 2.34 and 2.39 s |
 
-`ViceHook.log` has the same numbers for every reload (lines with `[ReloadSpeed]`). At low speeds the game calls a reload finished a
+`ViceHook.log` has the same numbers for every reload (lines with `[ImmersiveReload]`). At low speeds the game calls a reload finished a
 little before its last step is over.
 
 ## Build from source
 
-Windows, with Visual Studio Build Tools 2022 (*Desktop development with C++*). Run `build.cmd`. It writes `ReloadSpeed.asi` and
-`ReloadSpeed.ini` to `build\`. Nothing else is needed.
+Windows, with Visual Studio Build Tools 2022 (*Desktop development with C++*). Run `build.cmd`. It writes `ImmersiveReload.asi` and
+`ImmersiveReload.ini` to `build\`. Nothing else is needed.
 
-- `src\ReloadSpeed.cpp`: settings, script and menu
+- `src\ImmersiveReload.cpp`: settings, script and menu
 - `src\times.inc`: finds the times of a gun's reload, answers with yours, and sees which step is running
 - `src\fumble.inc`: the fumble
 - `src\combat.inc`: sees whether somebody is fighting you

@@ -1,4 +1,4 @@
-// ReloadSpeed.asi - reload speed per weapon, and reloads that can go wrong, for GTA VI under LarpCity + ViceHook.
+// ImmersiveReload.asi - reload speed per weapon, and reloads that can go wrong, for GTA VI under LarpCity + ViceHook.
 // Copyright (C) 2026 kaz. SPDX-License-Identifier: GPL-3.0-or-later
 //
 // How it works: the game has a time for every step of a gun's reload, and the gun, the hands and the game's own clock all follow
@@ -6,8 +6,8 @@
 // (times.inc). A fumble makes the step in which the magazine goes in very long for a moment, so the hand stops and then goes on
 // (fumble.inc), and the reload always finishes by itself.
 //
-// Two parts: a ViceHook script, which works with or without Kerosene, and a Kerosene addon (Addons > Reload Speed) that
-// changes the settings live and writes them back to ReloadSpeed.ini. No hotkeys.
+// Two parts: a ViceHook script, which works with or without Kerosene, and a Kerosene addon (Addons > Immersive Reload) that
+// changes the settings live and writes them back to ImmersiveReload.ini. No hotkeys.
 // ViceHook's exports are looked up at run time, so this builds without ViceHook.lib.
 
 #define _CRT_SECURE_NO_WARNINGS
@@ -25,7 +25,7 @@
 
 #include "../include/kerosene_addon.h"
 
-#define RELOADSPEED_VERSION "0.4.0"
+#define IMMERSIVERELOAD_VERSION "0.4.1"
 
 // ---------------------------------------------------------------------------
 // ViceHook (resolved at run time)
@@ -71,7 +71,7 @@ static bool resolve() {
 static void logf(const char* fmt, ...) {
     if (!vh::logLine) return;
     char buf[512];
-    const int n = snprintf(buf, sizeof(buf), "[ReloadSpeed] ");
+    const int n = snprintf(buf, sizeof(buf), "[ImmersiveReload] ");
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(buf + n, sizeof(buf) - n, fmt, ap);
@@ -144,7 +144,7 @@ static int gameTimer() {
     return static_cast<int>(vh::nativeCall()[0]);
 }
 // ---------------------------------------------------------------------------
-// Guns and settings (ReloadSpeed.ini beside the .asi)
+// Guns and settings (ImmersiveReload.ini beside the .asi)
 // ---------------------------------------------------------------------------
 struct Gun {
     uint32_t hash, story;
@@ -220,7 +220,7 @@ static void saveConfig() {
     const fumble::Settings& f = cfg.fumble;
     static char text[8192];
     int n = snprintf(text, sizeof(text),
-                     "; ReloadSpeed - settings. The mod's page in Kerosene (F4 > Addons > Reload Speed) changes them too.\r\n"
+                     "; ImmersiveReload - settings. The mod's page in Kerosene (F4 > Addons > Immersive Reload) changes them too.\r\n"
                      "[general]\r\n"
                      "; 1 = reloads take the speeds below, 0 = the game's own\r\n"
                      "enabled = %d\r\n"
@@ -549,15 +549,15 @@ static void scriptMain() {
     for (uint64_t id : {nid::PLAYER_PED_ID, nid::GET_CURRENT_PED_WEAPON, nid::GET_CURRENT_PED_WEAPON_GUID, nid::GET_AMMO_IN_CLIP_BY_INVENTORY_UID,
                         nid::IS_PED_RELOADING, nid::GET_GAME_TIMER})
         if (!vh::nativeExists(id)) {
-            logf("native 0x%016llX not found in this game: ReloadSpeed stops", static_cast<unsigned long long>(id));
+            logf("native 0x%016llX not found in this game: ImmersiveReload stops", static_cast<unsigned long long>(id));
             cfg.enabled = cfg.fumble.fumbles = false;
             for (;;) vh::scriptWait(1000);
         }
     if (!times::known()) {
-        logf("this game version isn't known: ReloadSpeed changes nothing");
+        logf("this game version isn't known: ImmersiveReload changes nothing");
         for (;;) vh::scriptWait(1000);
     }
-    logf("v" RELOADSPEED_VERSION " ready: speeds %s, fumbles %s (%d %%, in combat %d %%)", cfg.enabled ? "on" : "off", cfg.fumble.fumbles ? "on" : "off", cfg.fumble.chance, fumble::chanceNow(cfg.fumble, true));
+    logf("v" IMMERSIVERELOAD_VERSION " ready: speeds %s, fumbles %s (%d %%, in combat %d %%)", cfg.enabled ? "on" : "off", cfg.fumble.fumbles ? "on" : "off", cfg.fumble.chance, fumble::chanceNow(cfg.fumble, true));
     for (;;) {
         if (g_lastChange && GetTickCount64() - g_lastChange > 1000) saveConfig();
         frame();
@@ -566,7 +566,7 @@ static void scriptMain() {
 }
 
 // ---------------------------------------------------------------------------
-// Kerosene: Addons > Reload Speed
+// Kerosene: Addons > Immersive Reload
 // ---------------------------------------------------------------------------
 static KeroItem g_onItem = 0, g_fumbleItem = 0;
 
@@ -583,7 +583,7 @@ static void KEROSENE_CALL onGun(void* user, int32_t v) {
 }
 static void KEROSENE_CALL onNext(void*) {
     st.forced = true;
-    if (g_api) g_api->notify(g_api->context, "Reload Speed: your next reload will go wrong.");
+    if (g_api) g_api->notify(g_api->context, "Immersive Reload: your next reload will go wrong.");
 }
 
 static void KEROSENE_CALL infoGun(void*, char* out, uint32_t cap) { snprintf(out, cap, "%s", st.gun >= 0 ? kGuns[st.gun].name : "no gun with a reload"); }
@@ -609,7 +609,7 @@ static void KEROSENE_CALL onMenuClosed(void*, const KeroEventV1*) { if (g_lastCh
 
 static void buildMenu(const KeroseneApiV1* api) {
     void* c = api->context;
-    const KeroMenu main = api->menu_create(c, "Reload Speed");
+    const KeroMenu main = api->menu_create(c, "Immersive Reload");
     if (!main) return;
     g_onItem = api->add_toggle(c, main, "Change Reload Speeds", "The guns in your hand reload at the speeds set here. Off: the game's own.", cfg.enabled ? 1 : 0, onEnabled, nullptr);
     api->add_int(c, main, "All Guns", "The speed of every reload, on top of each gun's own number. 100% is the game's.", cfg.all, kMin, kMax, 5, "%d%%", onNumber, &cfg.all);
@@ -637,7 +637,7 @@ static void buildMenu(const KeroseneApiV1* api) {
     api->add_info(c, main, "Gun", "The gun you hold now.", infoGun, nullptr);
     api->add_info(c, main, "Speed", "The reload speed set for it now.", infoSpeed, nullptr);
     api->add_info(c, main, "Last Reload", "How long your last reload took.", infoLast, nullptr);
-    if (const KeroMenu adv = api->menu_create(c, "Reload Speed: Advanced")) {
+    if (const KeroMenu adv = api->menu_create(c, "Immersive Reload: Advanced")) {
         api->add_link(c, main, "Advanced", "What a fumble looks like, its timing, and the log.", adv);
         static const char* const kMotion[] = {"Tries Again", "Stops Short"};
         api->add_list(c, adv, "Fumble Motion", "Tries Again: the magazine catches on the edge, the hand pulls back a little and tries again. "
@@ -657,9 +657,9 @@ extern "C" {
 KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* out) {
     out->abi_major = KEROSENE_ADDON_ABI_MAJOR;
     out->abi_minor = 1;  // events need 1.1: Kerosene 0.10.0 and later
-    snprintf(out->id, sizeof(out->id), "reloadspeed");
-    snprintf(out->name, sizeof(out->name), "Reload Speed");
-    snprintf(out->version, sizeof(out->version), RELOADSPEED_VERSION);
+    snprintf(out->id, sizeof(out->id), "immersivereload");
+    snprintf(out->name, sizeof(out->name), "Immersive Reload");
+    snprintf(out->version, sizeof(out->version), IMMERSIVERELOAD_VERSION);
     return KEROSENE_OK;
 }
 KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* api) {
