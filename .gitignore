@@ -1,0 +1,10 @@
+build/
+release/
+*.asi
+*.obj
+*.exp
+*.lib
+*.pdb
+*.zip
+gamedata/
+*.before-*
