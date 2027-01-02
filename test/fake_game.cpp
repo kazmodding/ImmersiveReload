@@ -22,13 +22,13 @@ E void scriptRegister(HMODULE m, void (*f)()) { g_s = {m, f, nullptr, nullptr}; 
 E void scriptUnregister(HMODULE) { if (g_s.fiber) DeleteFiber(g_s.fiber); g_s = {}; }
 E void unloadHandlerRegister(HMODULE, void (*f)()) { g_s.unload = f; }
 static void *g_detourWants;  // and of the question whether the player should reload
-static void *g_detour, *g_detourHand, *g_detourGun;  // what a plugin put in front of the game's choice of a record
+static void *g_detour, *g_detourHand, *g_detourGun, *g_detourTurn;  // what a plugin put in front of the game's choice of a record
 E int g_refuse = 0;  // 1: no hooks at all, 2: none for the pace of clips
 E int g_wristSet = 0; E double g_wristMost = 0;  // degrees
 struct Who { uint64_t a, b; };
 E BOOL pedBoneRotationSet(Who w, int bone, float x, float y, float z) { if (!w.a || bone != 0x872E) return FALSE; g_wristSet = 1; for (float v : {x, y, z}) if (std::fabs(v) > g_wristMost) g_wristMost = std::fabs(v); return TRUE; }
 E void pedBoneRotationClear(Who, int bone) { if (bone == 0x872E) g_wristSet = 0; }
-E void leave() { if (g_s.unload) g_s.unload(); g_detour = g_detourHand = g_detourGun = g_detourWants = nullptr; g_wristSet = 0; }  // what a plugin reload does before unloading
+E void leave() { if (g_s.unload) g_s.unload(); g_detour = g_detourHand = g_detourGun = g_detourWants = g_detourTurn = nullptr; g_wristSet = 0; }  // what a plugin reload does before unloading
 E void scriptWait(DWORD) { SwitchToFiber(g_host); }
 E uint32_t g_version = 1794606036;
 E uint32_t getGameVersion() { return g_version; }
@@ -143,6 +143,24 @@ static void __fastcall beforeItself(uintptr_t) { ++g_before; }
 static void __fastcall afterItself(uintptr_t) { ++g_after; }
 static void __fastcall wantsItself(uintptr_t s) { beforeItself(s); if (!g_reloading && (pressedItself(0x460001) || g_rounds == 0)) startReload(); afterItself(s); }
 static const uint8_t kWantsBytes[24] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xCE, 0xE8, 0xC2, 0x02, 0x00, 0x00, 0x48, 0x8B, 0x46, 0x08, 0x8B, 0x88, 0x9C, 0x00, 0x00, 0x00};
+// The gun's two reloads: a small graph with the states at rest, part-full and empty, and the rule that keeps the last one shut.
+struct State { uint32_t hash; int kind; };
+struct Edge { uint32_t hash, from, to, rest[15]; };
+struct Graph { uint8_t a[0x20]; State** states; uint64_t stateCount; Edge** edges; uint64_t edgeCount; };
+static State g_rest = {0x71C21326, 1}, g_partState = {0x1A52D583, 8}, g_emptyState = {0xBE0AA5A0, 8};
+static Edge g_edges[2] = {{0x86DAD29B, 0x71C21326, 0x1A52D583}, {0x4C2741FC, 0x71C21326, 0xBE0AA5A0}};
+static State* g_stateList[3] = {&g_rest, &g_partState, &g_emptyState};
+static Edge* g_edgeList[2] = {&g_edges[0], &g_edges[1]};
+static Graph g_graph = {{}, g_stateList, 3, g_edgeList, 2};
+static uint8_t g_task[0x400];
+static uintptr_t g_rules[2];
+E int g_noEmpty = 0, g_swapped = 0;  // 1: this gun has no way into the empty reload; how often a step took another's place
+static void begin(uint32_t step);
+static void __fastcall turnItself(uintptr_t) {}
+static bool __fastcall allowedItself(uintptr_t, uintptr_t step) { return !g_noEmpty && (((Edge*)step)->to != 0xBE0AA5A0 || g_task[0x238]); }
+static void __fastcall beginItself(uintptr_t, uintptr_t step) { ++g_swapped; begin(((Edge*)step)->hash); }
+static const uint8_t kTurnBytes[24] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x83, 0xB9, 0xC4, 0x00, 0x00, 0x00, 0x00, 0x74, 0x08, 0x48, 0x83, 0xC4, 0x20, 0x5B, 0x5F, 0x5E, 0xC3};
+static const uint8_t kRuleBytes[24] = {0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x48, 0x41, 0x83, 0x78, 0x04, 0x08, 0x48, 0x89, 0xD3, 0x48, 0x89, 0xCE, 0x0F, 0x85, 0xC3, 0x00};
 E int hookInstall(HMODULE, void* target, void* detour, void** original, const void* expected, int size) {
     uint8_t* const base = (uint8_t*)getGameBase();
     for (int i = 0; i < 5; ++i) if (((uint8_t*)target)[i] == 0xC5 || ((uint8_t*)target)[i] == 0xC4) return 0;  // what the hook can't move
@@ -150,11 +168,31 @@ E int hookInstall(HMODULE, void* target, void* detour, void** original, const vo
     if (g_refuse != 2 && !g_refuse && !g_detourHand && target == base + 0x1255C60 && !memcmp(target, expected, size)) { *original = (void*)handItself; g_detourHand = detour; return 8; }
     if (!g_refuse && !g_detourGun && target == base + 0x7F7240 && !memcmp(target, expected, size)) { *original = (void*)gunItself; g_detourGun = detour; return 9; }
     if (g_refuse != 1 && !g_detourWants && target == base + 0x56C4DE0 && !memcmp(target, expected, size)) { *original = (void*)wantsItself; g_detourWants = detour; return 10; }
+    if (!g_refuse && !g_detourTurn && target == base + 0x52D9FD0 && !memcmp(target, expected, size)) { *original = (void*)turnItself; g_detourTurn = detour; return 11; }
     if (g_refuse == 1 || g_detour || target != (uint8_t*)getGameBase() + 0x4EAF00 || memcmp(target, expected, size)) return 0;
     *original = (void*)chooseItself;
     g_detour = detour;
     return 7;
 }
+
+// What is in the gun: a list of loads in its object, and the game's two functions that change it.
+E int g_total = 90, g_keepsTotal = 0;  // g_keepsTotal: a game that doesn't take the new total
+E uint32_t g_tap = 0;  // the control that is pressed in this frame
+E int g_belt = 0;      // 1: the hand goes down to the belt in the middle of a step
+struct LoadOf { uint32_t size, zero, kind; int rounds, total; };
+static LoadOf g_loads[5][2];
+static void showLoad(int gun) {
+    uint8_t* const o = g_object[gun + 1];
+    *(uint32_t*)(o + 0x10) = kHash[gun];
+    o[0x11CB] = 2;
+    *(void**)(o + 0x328) = g_loads[gun + 1];
+    *(uint16_t*)(o + 0x330) = 2;
+    *(uint32_t*)(o + 0x338) = 1;  // the second one is in it
+    g_loads[gun + 1][1].rounds = g_rounds;
+    g_loads[gun + 1][1].total = g_total;
+}
+static void __fastcall setRounds(uintptr_t o, int n, int) { g_rounds = n; (*(LoadOf**)(o + 0x328))[1].rounds = n; }
+static void __fastcall setTotal(uintptr_t o, int n, int which) { if (g_keepsTotal || which != 1) return; g_total = n; (*(LoadOf**)(o + 0x328))[1].total = n; }
 
 static void put(uint8_t* p, uintptr_t rva, const void* v, size_t n) { VirtualAlloc(p + rva, n, MEM_COMMIT, PAGE_EXECUTE_READWRITE); memcpy(p + rva, v, n); }
 template <class T> static void ptr(uint8_t* p, uintptr_t rva, T v) { put(p, rva, &v, sizeof v); }
@@ -186,6 +224,24 @@ E void* getGameBase() {
     auto* pf = &pressedItself; memcpy(w + 2, &pf, 8); put(p, 0xBC4670, w, sizeof w);
     auto* bf = &beforeItself; memcpy(w + 2, &bf, 8); put(p, 0x56C50B0, w, sizeof w);
     auto* af = &afterItself; memcpy(w + 2, &af, 8); put(p, 0x56C5530, w, sizeof w);
+    // Each begins like the game's own, then gives the stack back and jumps to the function above.
+    uint8_t sr[] = {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28, 0xF6, 0x81, 0xCB, 0x11, 0x00, 0x00, 0x02, 0x0F, 0x84, 0xA5, 0x00, 0x00, 0x00,
+                    0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0x48, 0x83, 0xC4, 0x28, 0x5B, 0x5D, 0x5F, 0x5E, 0x41, 0x5E, 0x41, 0x5F, 0xFF, 0xE0};
+    auto* srf = &setRounds; memcpy(sr + 27, &srf, 8); put(p, 0xDFA360, sr, sizeof sr);
+    uint8_t ta[] = {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x78, 0xC5, 0xF8, 0x29, 0x7C, 0x24, 0x60, 0xC5, 0xF8, 0x29, 0x74, 0x24, 0x50,
+                    0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0x48, 0x83, 0xC4, 0x78, 0x5B, 0x5D, 0x5F, 0x5E, 0x41, 0x5E, 0x41, 0x5F, 0xFF, 0xE0};
+    auto* taf = &setTotal; memcpy(ta + 26, &taf, 8); put(p, 0xDFB290, ta, sizeof ta);
+    // These two begin like the game's own and take a step: the stack back, then on to the function above.
+    put(p, 0x52D9FD0, kTurnBytes, sizeof kTurnBytes);
+    put(p, 0x1EB690, kRuleBytes, sizeof kRuleBytes);
+    uint8_t be[] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x85, 0xD2, 0x74, 0x65, 0x48, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x48, 0x89, 0xD6,
+                    0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0x48, 0x83, 0xC4, 0x28, 0x5F, 0x5E, 0xFF, 0xE0};
+    auto* bef = &beginItself; memcpy(be + 26, &bef, 8); put(p, 0x4E8B10, be, sizeof be);
+    uint8_t al[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x28, 0x01, 0x00, 0x00, 0x48, 0x8B, 0x41, 0x08, 0x0F, 0x1F, 0x00,
+                    0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0x48, 0x81, 0xC4, 0x28, 0x01, 0x00, 0x00, 0x5B, 0x5D, 0x5F, 0x5E, 0x41, 0x5C, 0x41, 0x5D, 0x41, 0x5E, 0x41, 0x5F, 0xFF, 0xE0};
+    auto* alf = &allowedItself; memcpy(al + 28, &alf, 8); put(p, 0x50A9F50, al, sizeof al);
+    g_rules[0] = (uintptr_t)g_task;
+    g_rules[1] = (uintptr_t)p + 0x1EB690;
     *(uint32_t*)(g_other + 0x9C) = 0x20002;
     // the player: index 1 in the list of peds, with its parts 0x33 and 0x4B
     *(uint32_t*)(g_ped + 0x9C) = 0x460001;
@@ -246,7 +302,12 @@ static void begin(uint32_t step) {
     g_run->at<float>(0x38) = 0;
     g_run->at<uint32_t>(0xC4) = 1;
     g_hands = g_gun = g_was = g_furthest = 0;
-    g_run->at<Trans*>(0x20) = g_split ? &g_trans : nullptr;
+    g_run->at<Trans*>(0x20) = g_split ? &g_trans : (Trans*)&g_edges[step == 0x4C2741FC];
+    g_run->at<Graph*>(8) = &g_graph;
+    g_run->at<State*>(0x10) = &g_rest;
+    g_run->at<State*>(0x28) = step == 0x4C2741FC ? &g_emptyState : &g_partState;
+    g_run->at<uintptr_t*>(0x120) = g_rules;
+    g_run->at<uint16_t>(0x128) = 1;
     g_paceSeen = pace();
     g_timeSeen = running()->time;
     g_handsRate = askHand();
@@ -261,6 +322,8 @@ E void startReload() {
     g_jumps = 0;
     const int gun = held();
     g_shells = 6 - g_rounds;
+    g_task[0x238] = g_rounds == 0;
+    *(uint32_t*)(g_task + 0x128) = 0x160001 + gun;
     begin(gun == 3 ? 0x4EDDC971 : g_rounds && gun == 0 ? 0x86DAD29B : 0x4C2741FC);
 }
 static void rest() { g_reloading = 0; g_run->at<uint32_t>(0xC4) = 3; g_run->at<float>(0x38) = 0; g_run = nullptr; }
@@ -280,6 +343,7 @@ E void tick(int ms) {
     if (gun >= 0) g_machine[gun + 1].at<Table*>(0x58) = &g_tab[g_place][tableIndex(gun)];
     if (g_auto && gun >= 0) { g_asks[1] = (uintptr_t)(g_foreign ? g_other : g_ped); (g_detourWants ? (void(__fastcall*)(uintptr_t))g_detourWants : wantsItself)((uintptr_t)g_asks); }
     if (g_run && (!g_reloading || gun < 0 || g_run != &g_machine[gun + 1])) rest();  // cancelled
+    if (g_run && g_detourTurn) ((void(__fastcall*)(uintptr_t))g_detourTurn)((uintptr_t)g_run);
     if (g_run) {
         g_wall += ms;
         const double dt = ms / 1000.0 * pace();
@@ -308,10 +372,12 @@ E void tick(int ms) {
         }
         if (at >= all) stepOver();
     }
+    if (gun >= 0) showLoad(gun);
     if (!g_host) g_host = ConvertThreadToFiber(nullptr);
     if (!g_s.m) return;
     if (!g_s.fiber) g_s.fiber = CreateFiber(1 << 20, run, &g_s);
     SwitchToFiber(g_s.fiber);
+    g_tap = 0;
 }
 
 // ---- the game's functions
@@ -328,6 +394,10 @@ E uint64_t* nativeCall() {
         const double a = g_time * 0.0007, h = g_hands < 0.8 ? 0 : (g_hands - 0.8) * 5 * g_reach / 100;
         double p[3] = {0, 0, 0};
         switch ((int)g_a[2]) { case 0x872E: p[0] = 0.3; p[2] = -0.4 + h; break; case 0x590E: break; case 0xD3AB: p[1] = -0.25; break; default: p[1] = -0.35; p[2] = 0.2; }
+        if (g_belt && (int)g_a[2] == 0x872E) {  // 25 cm away, to the magazine (10), down to the belt (45) and back
+            const double at = g_hands < 0 ? 0 : g_hands > 1 ? 1 : g_hands, d = at < 0.15 ? 25 - 100 * at : at < 0.4 ? 10 + 140 * (at - 0.15) : at < 0.75 ? 45 - 100 * (at - 0.4) : 10;
+            p[0] = 0.6 * d / 100; p[2] = -0.8 * d / 100;
+        }
         float* o = (float*)g_r; o[0] = (float)(g_time * 0.002 + p[0] * std::cos(a) - p[1] * std::sin(a)); o[1] = (float)(5 + p[0] * std::sin(a) + p[1] * std::cos(a)); o[2] = (float)(1 + p[2]);
     }
     else if (g_id == 0x8173B594DC070A03ull) {  // everybody near: somebody walking by, a dead foe, and the one who fights
@@ -338,6 +408,7 @@ E uint64_t* nativeCall() {
     else if (g_id == 0x9959D871B7A60E03ull) g_r[0] = g_a[2] == g_there && (g_a[0] == 502 || (g_a[0] == 503 && g_foe));
     else if (g_id == 0x7736AFC7CCE82124ull) g_r[0] = g_a[0] == 502;
     else if (g_id == 0xD1F0E9882BD42914ull) g_r[0] = 1;
+    else if (g_id == 0xE224B6D0A7FBE8EFull) g_r[0] = g_tap && g_a[0] == 0 && g_a[1] == g_tap;
     else if (g_id == 0x582C0998B0981713ull) g_r[0] = g_time;
     return g_r;
 }

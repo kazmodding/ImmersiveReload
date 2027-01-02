@@ -89,7 +89,9 @@ int wmain(int, wchar_t** v) {
     g_dir = std::wstring(v[1]) + L"\\"; const std::wstring ini = g_dir + L"ImmersiveReload.ini";
     vh = LoadLibraryW((g_dir + L"ViceHook.dll").c_str()); if (!vh) return 9;
     auto save = fn<void (*)(int)>("loadSave"); fn<void* (*)()>("getGameBase")();
-    WritePrivateProfileStringW(L"general", L"fumble_chance", L"0", ini.c_str());
+    WritePrivateProfileStringW(L"general", L"fumble_chance", L"0", ini.c_str()); WritePrivateProfileStringW(L"general", L"fumble_varied", L"0", ini.c_str());
+    for (const wchar_t* key : {L"magazine", L"empty_click", L"npc_fumble_chance"}) WritePrivateProfileStringW(L"general", key, L"0", ini.c_str());  // one thing at a time
+    WritePrivateProfileStringW(L"general", L"auto_reload", L"1", ini.c_str());
 
     puts("-- speeds"); start();
     check(row("Duke 556").lo == 25 && row("Duke 556").value == 100, "a slider for the Duke, at 100");
@@ -159,7 +161,7 @@ int wmain(int, wchar_t** v) {
     var<int>("g_there") = 0; frames(200); check(untouched(), "no player: nothing changed"); var<int>("g_there") = 1; stop();
 
     puts("-- NPCs"); start(); hold(duke); set("Fumbled Reloads", 1); set("Chance", 0); set("Change Reload Speeds", 1); set("Duke 556", 100); frames(100);
-    check(untouched(), "out of the box: theirs are the game's"); set("NPC Reload Speed", 50); frames(100);
+    check(untouched(), "at 100 % and no chance: theirs are the game's"); set("NPC Reload Speed", 50); frames(100);
     check(about(time_(0, in0, 0, 1), 3.1, 1e-3) && about(time_(0, out0, 0, 1), 1.5, 1e-3) && about(time_(0, notReload, 0, 1), 1.30, 1e-4), "50 %: their reload takes twice as long, nothing else does");
     check(about(time_(0, in0), 1.55, 1e-4) && table(0, in0) == 1.55f, "yours and the table stay"); set("Duke 556", 200); frames(100); check(about(time_(0, in0), 0.775, 1e-3) && about(time_(0, in0, 0, 1), 3.1, 1e-3), "each has its own speed");
     set("Duke 556", 100); set("NPC Reload Speed", 100); set("NPC Fumble Chance", 100); set("Time Lost", 1000); frames(100); t = time_(0, in0, 0, 1); check(t > 1.55 + 0.69 && t < 1.55 + 1.31 && about(time_(0, out0, 0, 1), 0.75, 1e-4) && about(time_(0, in0), 1.55, 1e-4), "chance 100: only the step with the magazine is longer, and only theirs", num(t));
@@ -171,6 +173,38 @@ int wmain(int, wchar_t** v) {
     check(starts(100), "on: an empty gun reloads by itself"); set("Automatic Reload", 0); frames(100); check(!starts(3000), "off: it waits"); check(var<int>("g_before") == var<int>("g_after"), "the rest of the game's function still runs");
     var<int>("g_pressed") = 1; frames(60); check(var<int>("g_reloading") != 0, "the button reloads"); var<int>("g_pressed") = 0; while (var<int>("g_reloading")) frames(1); check(var<int>("g_rounds") == 30, "to the end"); check(log().find("you asked for this one") != std::string::npos, "the log says so");
     var<int>("g_foreign") = 1; check(starts(100), "somebody else isn't touched"); var<int>("g_foreign") = 0; set("Automatic Reload", 1); frames(100); check(starts(100), "on again: by itself"); var<int>("g_auto") = 0; while (var<int>("g_reloading")) frames(1); stop();
+
+    puts("-- varied fumbles"); start(); hold(duke); set("Duke 556", 100); set("Fumble Motion", 0); set("Time Lost", 700); set("Chance", 100); set("Varied Fumbles", 1); var<char[1 << 16]>("g_log")[0] = 0; frames(100);
+    lo = 99; hi = 0; double sum = 0; still = true; for (int i = 0; i < 60; ++i) { if (i % 10 == 0) set("Time Lost", 700); t = reload(0) - normal; sum += t; lo = (std::min)(lo, t); hi = (std::max)(hi, t); still = still && steady() && together() && untouched() && !var<int>("g_wristSet"); }
+    check(still, "60 of them: nothing jumps, and all goes back"); check(lo < 0.45 && hi > 1.0 && hi < 1.7 && about(sum / 60, 0.73, 0.15), "short ones and long ones, the same on average", num(lo) + " to " + num(hi) + ", mean " + num(sum / 60));
+    for (const char* k : {"one failed try", "a quick bump", "a longer struggle", "two failed tries"}) check(log().find(k) != std::string::npos, "seen", k);
+    for (int ms : {8, 16, 33, 50, 70}) { g_step = ms; still = true; for (int i = 0; i < 12; ++i) { reload(0); still = still && steady(); } check(still, "any frame rate", num(1000.0 / ms) + " fps"); } g_step = 38;
+    set("Chance", 0); set("Varied Fumbles", 0); stop();
+
+    puts("-- the magazine"); start(); hold(duke); frames(100);
+    const auto play = [&](int rounds, int total, int secondTap) {  // pressing reload, and again after this many ms (0: once)
+        var<int>("g_rounds") = rounds; var<int>("g_total") = total; frames(60); var<uint32_t>("g_tap") = 0xE30CD707; frames(1); fn<void (*)()>("startReload")(); int at = 0, guard = 0;
+        while (var<int>("g_reloading") && ++guard < 2000) { if (secondTap && at < secondTap && at + g_step >= secondTap) var<uint32_t>("g_tap") = 0xE30CD707; at += g_step; fn<void (*)(int)>("tick")(g_step); }
+        const double w = var<double>("g_wall") / 1000; frames(400); return w; };
+    const auto has = [&](int rounds, int total) { return var<int>("g_rounds") == rounds && var<int>("g_total") == total; };
+    const auto got = [&] { return num(var<int>("g_rounds")) + " of " + num(var<int>("g_total")); };
+    const double part = play(12, 90, 200); check(has(30, 90), "as in the game: no round is lost, taps or not", got());
+    set("Old Magazine", 1); frames(100); t = play(12, 90, 0); check(has(30, 78) && var<int>("g_swapped") == 1 && about(t, normal, 0.12) && steady() && together() && untouched(), "always dropped: 12 are gone, with the reload of an empty gun", num(t) + " s, " + got());
+    play(12, 35, 0); check(has(23, 23), "fewer left than the magazine holds", got()); play(0, 60, 0); check(has(30, 60), "an empty one: nothing to lose", got());
+    var<int>("g_keepsTotal") = 1; play(12, 90, 0); check(log().find("the gun doesn't look as expected") != std::string::npos, "a game that doesn't take it: the log says so"); var<int>("g_keepsTotal") = 0;
+    var<int>("g_rounds") = 12; var<int>("g_total") = 90; fn<void (*)()>("startReload")(); frames(300); var<int>("g_reloading") = 0; frames(400); check(has(12, 90), "cancelled: nothing is lost", got());
+    hold(gorse); play(2, 40, 0); check(has(6, 40) && says("Gun in Hand") == "no magazine to drop", "shell by shell: nothing falls", got()); hold(duke);
+    var<int>("g_swapped") = 0; set("Old Magazine", 2); set("Putting It Away Takes", 500); set("Speed After Two Taps", 150); var<int>("g_belt") = 1; frames(100);
+    t = play(12, 90, 0) - part; check(has(30, 90) && about(t, 0.5, 0.1) && steady() && together() && untouched(), "one tap: kept, and put away", num(t) + " s, " + got()); check(var<double>("g_wristMost") > 4 && !var<int>("g_wristSet"), "with a turn of the wrist", num(var<double>("g_wristMost")));
+    t = play(0, 90, 0); check(about(t, normal, 0.08) && has(30, 90), "an empty one isn't put away", num(t));
+    t = play(12, 90, 200); check(has(30, 78) && var<int>("g_swapped") == 1 && about(t, 0.2 + normal / 1.5, 0.12) && together() && untouched(), "two taps: the reload of an empty gun, faster, and the rounds are gone", num(part) + " s, then " + num(t) + ", " + got());
+    check(log().find("the magazine is thrown away") != std::string::npos, "the log says so");
+    var<int>("g_noEmpty") = 1; t = play(12, 90, 200); check(has(30, 78) && var<int>("g_swapped") == 1 && t < part * 0.8 && t > part * 0.6 && steady() && together() && untouched() && log().find("this gun has no such step") != std::string::npos, "a gun without that reload: only faster, and the log says why", num(t)); var<int>("g_noEmpty") = 0;
+    t = play(12, 90, 800); check(has(30, 90) && t > part + 0.3, "too far apart: one tap", got()); t = play(0, 90, 200); check(t < normal * 0.8 && has(30, 90) && var<int>("g_swapped") == 1, "two taps with an empty one: faster, nothing lost, no step changed", num(t));
+    set("Chance", 100); frames(100); t = play(12, 90, 0); check(has(30, 90) && t > part + 0.8 && steady(), "put away, and then a fumble", num(t)); t = play(12, 90, 200); check(has(30, 78) && untouched() && var<int>("g_swapped") == 2, "thrown away, and then a fumble", num(t)); set("Chance", 0);
+    var<int>("g_belt") = 0; frames(100); t = play(12, 90, 0); check(about(t, part, 0.1), "a hand that never goes to the belt: as in the game", num(t));
+    g_off(nullptr, nullptr); frames(100); play(12, 90, 200); check(has(30, 90), "Turn Everything Off: no round is lost", got()); stop();
+    check(GetPrivateProfileIntW(L"general", L"magazine", 0, ini.c_str()) == 2 && GetPrivateProfileIntW(L"general", L"magazine_quick", 0, ini.c_str()) == 150, "saved");
 
     puts("-- another game version"); var<uint32_t>("g_version") = 1; start(); hold(duke); set("Duke 556", 50); frames(1200); check(untouched() && says("Speed") == "this game version isn't known", "changes nothing, and says so"); stop();
     var<uint32_t>("g_version") = 1794606036; var<int>("g_refuse") = 1; start(); hold(duke); check(says("Speed") == "the game's own", "switched off: the menu says so", says("Speed")); set("Change Reload Speeds", 1); frames(1200); check(untouched() && says("Speed") == "can't be changed", "ViceHook refuses: changes nothing, and says so", says("Speed")); stop();

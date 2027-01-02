@@ -366,6 +366,20 @@ static Result put(const Gun& g, uint32_t hash, int percent, bool fresh) {
     return res;
 }
 
+// In the middle of a reload: the step that runs goes on at this speed from where it is, and the next ones have it too. The hands
+// have to be told (handsLook). The next put() sets the gun's own speed again.
+static void hurry(const Machine& m, const Running& r, int percent) {
+    g_percent = percent;
+    for (int i = 0; i < g_count; ++i) {
+        if (i == r.step && r.ours) continue;
+        g_copies->copy[i].time = scaled(g_time[i].base[0]);
+        g_copies->copy[i].second = scaled(g_time[i].base[1]);
+    }
+    if (r.step < 0 || !r.ours) return;
+    g_copies->copy[r.step].second = scaled(g_time[r.step].base[1]);
+    retime(m, r, scaled(g_time[r.step].base[0]));
+}
+
 // ---- the hands
 // The gun looks at the time of the running step on every frame. The hands only do when the step begins, or when the pace of the
 // player's animations changes. So while a step is held, that pace changes by a twentieth of a percent, too little to see.

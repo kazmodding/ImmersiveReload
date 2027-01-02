@@ -4,8 +4,9 @@
 // How it works: the game has a time for every step of a gun's reload, and the gun, the hands and the game's own clock all follow
 // it. When a step of the gun in your hand begins, the mod answers the game's question for that time with the one you chose
 // (times.inc). A fumble makes the step in which the magazine goes in very long for a moment, so the hand stops and then goes on
-// (fumble.inc), and the reload always finishes by itself. NPCs can have a speed and a chance of their own (npc.inc), and an empty
-// gun can wait for you instead of reloading by itself (manual.inc).
+// (fumble.inc), and the reload always finishes by itself. NPCs can have a speed and a chance of their own (npc.inc), an empty gun
+// can wait for you instead of reloading by itself (manual.inc) and click (click.inc), and the old magazine can fall with the rounds
+// that are left in it (magazine.inc).
 //
 // Two parts: a ViceHook script, which works with or without Kerosene, and a Kerosene addon (Addons > Immersive Reload) that
 // changes the settings live and writes them back to ImmersiveReload.ini. No hotkeys.
@@ -26,7 +27,7 @@
 
 #include "../include/kerosene_addon.h"
 
-#define IMMERSIVERELOAD_VERSION "0.5.0"
+#define IMMERSIVERELOAD_VERSION "0.6.2"
 
 // ---------------------------------------------------------------------------
 // ViceHook (resolved at run time)
@@ -100,6 +101,7 @@ constexpr uint64_t GET_PED_NEARBY_PEDS = 0x8173B594DC070A03ull;
 constexpr uint64_t IS_PED_IN_COMBAT = 0x9959D871B7A60E03ull;
 constexpr uint64_t IS_PED_DEAD_OR_DYING = 0x7736AFC7CCE82124ull;
 constexpr uint64_t DOES_ENTITY_EXIST = 0xD1F0E9882BD42914ull;
+constexpr uint64_t IS_CONTROL_JUST_PRESSED = 0xE224B6D0A7FBE8EFull;
 }  // namespace nid
 
 static void push(uint64_t c) { vh::nativePush64(c); }
@@ -144,6 +146,16 @@ static int gameTimer() {
     vh::nativeInit(nid::GET_GAME_TIMER);
     return static_cast<int>(vh::nativeCall()[0]);
 }
+constexpr uint32_t kReloadButton = 0xE30CD707, kTrigger = 0x07CE1E61;  // INPUT_RELOAD, INPUT_ATTACK: whatever key or button it is
+static bool pressed(uint32_t control) {
+    static int can = -1;
+    if (can < 0) can = vh::nativeExists(nid::IS_CONTROL_JUST_PRESSED) ? 1 : 0;
+    if (!can) return false;
+    vh::nativeInit(nid::IS_CONTROL_JUST_PRESSED);
+    push(0ull);
+    push(static_cast<uint64_t>(control));
+    return (vh::nativeCall()[0] & 0xFF) != 0;
+}
 // ---------------------------------------------------------------------------
 // Guns and settings (ImmersiveReload.ini beside the .asi)
 // ---------------------------------------------------------------------------
@@ -164,6 +176,9 @@ static HMODULE g_module;
 #include "fumble.inc"
 #include "npc.inc"
 #include "manual.inc"
+#include "magazine.inc"
+#include "ditch.inc"
+#include "click.inc"
 
 struct GunState {
     int percent = 100;
@@ -176,8 +191,10 @@ static struct Config {
     bool enabled = true;
     int all = 100;
     fumble::Settings fumble;
-    bool autoReload = true;  // as in the game: an empty gun reloads by itself
-    int npcSpeed = 100, npcChance = 0;
+    bool autoReload = false;  // false: an empty gun waits until you press reload
+    int npcSpeed = 100, npcChance = 30;
+    magazine::Settings magazine;
+    int click = 60;  // percent: how loud an empty gun clicks, 0 = not at all
     bool logReloads = true;
 } cfg;
 
@@ -185,6 +202,8 @@ static std::wstring g_ini;
 static ULONGLONG g_lastChange = 0;
 static const KeroseneApiV1* g_api = nullptr;
 static bool g_npcOff = false;  // "Turn Everything Off" was chosen: their numbers stay, but don't count
+static bool g_gunOff = false;  // the same for the magazine and the click
+static int magazineMode() { return g_gunOff ? magazine::kAsInGame : cfg.magazine.mode; }
 
 static int clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 static int iniInt(const wchar_t* sec, const wchar_t* key, int def, int lo, int hi) {
@@ -210,9 +229,15 @@ static void loadConfig() {
     cfg.fumble.motion = iniInt(L"general", L"fumble_motion", 0, 0, 1);
     cfg.fumble.pullCm = iniInt(L"general", L"fumble_pull", 4, 1, 10);
     cfg.fumble.earlyMs = iniInt(L"general", L"fumble_early", 150, 0, 1000);
-    cfg.autoReload = iniInt(L"general", L"auto_reload", 1, 0, 1) != 0;
+    cfg.fumble.varied = iniInt(L"general", L"fumble_varied", 1, 0, 1) != 0;
+    cfg.magazine.mode = iniInt(L"general", L"magazine", 2, 0, 2);
+    cfg.magazine.stowMs = iniInt(L"general", L"magazine_stow", 400, 0, 1500);
+    cfg.magazine.quick = iniInt(L"general", L"magazine_quick", 130, 100, 200);
+    cfg.magazine.windowMs = iniInt(L"general", L"double_tap", 350, 150, 800);
+    cfg.click = iniInt(L"general", L"empty_click", 60, 0, 100);
+    cfg.autoReload = iniInt(L"general", L"auto_reload", 0, 0, 1) != 0;
     cfg.npcSpeed = iniInt(L"general", L"npc_speed", 100, kMin, kMax);
-    cfg.npcChance = iniInt(L"general", L"npc_fumble_chance", 0, 0, 100);
+    cfg.npcChance = iniInt(L"general", L"npc_fumble_chance", 30, 0, 100);
     cfg.logReloads = iniInt(L"general", L"log_reloads", 1, 0, 1) != 0;
     for (int i = 0; i < kGunCount; ++i) {
         wchar_t key[16];
@@ -250,6 +275,17 @@ static void saveConfig() {
                      "fumble_pull = %d\r\n"
                      "; how long before the magazine is in the hand stops, in milliseconds at the game's own speed\r\n"
                      "fumble_early = %d\r\n"
+                     "; 1 = fumbles differ: a quick bump, one failed try, a longer struggle, or two failed tries. 0 = always one failed try\r\n"
+                     "fumble_varied = %d\r\n"
+                     "; the old magazine: 0 = as in the game, no round is ever lost, 1 = the rounds left in it are always lost,\r\n"
+                     "; 2 = one tap of the reload button keeps it, two taps drop it for a faster reload\r\n"
+                     "magazine = %d\r\n"
+                     "; with 2: what keeping it costs in milliseconds, the speed after two taps in percent, and how close together they are\r\n"
+                     "magazine_stow = %d\r\n"
+                     "magazine_quick = %d\r\n"
+                     "double_tap = %d\r\n"
+                     "; how loud an empty gun clicks when you pull the trigger, in percent. 0 = it doesn't\r\n"
+                     "empty_click = %d\r\n"
                      "; 1 = an empty gun reloads by itself, as in the game, 0 = it waits until you press reload\r\n"
                      "auto_reload = %d\r\n"
                      "; NPCs: the speed of their reloads in percent (100 = the game's own), and how many in a hundred go wrong\r\n"
@@ -259,7 +295,8 @@ static void saveConfig() {
                      "log_reloads = %d\r\n\r\n"
                      "; Reload speed of each gun in percent: 100 = as in the game, 80 = slower, 125 = faster\r\n"
                      "[guns]\r\n",
-                     cfg.enabled, cfg.all, f.fumbles, f.chance, f.stress, f.stressChance, f.costMs, f.motion, f.pullCm, f.earlyMs, cfg.autoReload, cfg.npcSpeed, cfg.npcChance, cfg.logReloads);
+                     cfg.enabled, cfg.all, f.fumbles, f.chance, f.stress, f.stressChance, f.costMs, f.motion, f.pullCm, f.earlyMs, f.varied, cfg.magazine.mode, cfg.magazine.stowMs,
+                     cfg.magazine.quick, cfg.magazine.windowMs, cfg.click, cfg.autoReload, cfg.npcSpeed, cfg.npcChance, cfg.logReloads);
     for (int p = 0; p < kPageCount; ++p) {
         n += snprintf(text + n, sizeof(text) - n, "; %s\r\n", kPages[p]);
         for (int i = 0; i < kGunCount; ++i)
@@ -311,6 +348,11 @@ struct Reload {
     bool measured = false;
     double cameOut = 0;                   // the furthest the hand was from there, in cm
     fumble::Fumble fumble;
+    magazine::Stow stow;
+    bool quick = false;                   // two taps: the magazine falls
+    int ditch = ditch::kNone;             // and the reload of an empty gun plays, which throws it away
+    bool paced = false;                   // the running step was changed for it
+    int lost = 0;                         // rounds that fell with the magazine
     char parts[120] = "";
 };
 
@@ -322,6 +364,7 @@ static struct State {
     bool forced = false;           // "Fumble the Next Reload"
     char last[96] = "reload a gun";
     int timer = 0, looked = 0;
+    magazine::Taps taps;
 } st;
 
 static uint32_t dice(uint32_t n) {
@@ -415,13 +458,15 @@ static void stepEnded() {
         else logf("  the hand's way couldn't be measured");
     }
     r.spots = 0;
-    if (r.fumble.active()) {
+    if (r.fumble.active() || r.stow.active() || r.paced) {
         const float should = times::scaled(times::g_time[r.step].base[0]);
         times::Running now;
         if (times::look(r.machine, &now) && now.step == r.step && now.ours) times::retime(r.machine, now, should);  // it still runs: it goes on from here
         else times::g_copies->copy[r.step].time = should;
         times::handsBack();
-        r.fumble.stage = fumble::kDone;
+        if (r.fumble.active()) r.fumble.stage = fumble::kDone;
+        if (r.stow.active()) r.stow.stage = magazine::Stow::kDone;
+        r.paced = false;
     }
     const size_t n = strlen(r.parts);
     snprintf(r.parts + n, sizeof(r.parts) - n, "%s%.2f", n ? " + " : "", (r.wall - r.stepFrom) / 1000.0);
@@ -432,25 +477,101 @@ static void reloadEnded() {
     stepEnded();
     Reload& r = st.reload;
     GunState& g = g_guns[st.gun];
-    const int k = r.clipFirst == 0 ? 1 : 0, percent = percentOf(st.gun);
+    const int k = r.clipFirst == 0 || r.ditch == ditch::kDone ? 1 : 0, percent = r.quick ? times::g_percent : percentOf(st.gun);
     const bool loaded = r.inAt >= 0, fumbled = r.fumble.happened();
     const double secs = r.wall / 1000.0;
-    snprintf(st.last, sizeof(st.last), "%.2f s%s%s", secs, fumbled ? ", fumbled" : "", loaded ? "" : ", not finished");
+    snprintf(st.last, sizeof(st.last), "%.2f s%s%s%s", secs, r.quick ? ", quick" : "", fumbled ? ", fumbled" : "", loaded ? "" : ", not finished");
     if (cfg.logReloads) {
-        logf("reload %s, %s magazine: %.2f s at %d %%, %.2f s planned%s (steps %s), rounds %d -> %d at %.2f s", kGuns[st.gun].name, k ? "empty" : "part-full", secs,
+        logf("reload %s, %s magazine: %.2f s at %d %%, %.2f s planned%s (steps %s), rounds %d -> %d at %.2f s", kGuns[st.gun].name, r.clipFirst == 0 ? "empty" : r.ditch == ditch::kDone ? "part-full (thrown away)" : "part-full", secs,
              percent, r.planned, fumbled ? " with a fumble" : "", r.steps ? r.parts : "not seen", r.clipFirst, r.clipLast, r.inAt / 1000.0);
         if (r.fumble.waiting()) logf("  a fumble was due, but the step was over before it could begin");
         if (loaded && !fumbled && g.wall[k] > 0 && g.wallPercent[k] != percent) logf("  %.2f s at %d %% before", g.wall[k], g.wallPercent[k]);
     }
-    if (loaded && !fumbled) g.wall[k] = secs, g.wallPercent[k] = percent;
+    if (loaded && !fumbled && !r.quick) g.wall[k] = secs, g.wallPercent[k] = percent;
+    ditch::forget();
     r = Reload{};
+}
+
+// The first rounds are in the gun: the ones left in the old magazine fall with it. Returns what is in the gun then, -1: as before.
+static int dropRounds(int clip, int left) {
+    Reload& r = st.reload;
+    const int mode = magazineMode();
+    if (left <= 0 || !magazine::has(kGuns[st.gun]) || !(mode == magazine::kAlwaysLost || (mode == magazine::kByTaps && r.quick))) return -1;
+    magazine::Load now;
+    const magazine::Drop d = magazine::drop(r.machine.object, st.weapon, clip, left, &now);
+    if (d != magazine::kDropped) {
+        logf("  %d rounds should fall with the magazine, but %s", left, d == magazine::kCantDrop ? "the game's functions for it aren't the known ones" : "the gun doesn't look as expected");
+        return -1;
+    }
+    r.lost = left;
+    if (cfg.logReloads) logf("  %d rounds fell with the magazine: %d in the gun, %d in all", left, now.rounds, now.total);
+    return now.rounds;
+}
+
+// Once for each reload with two taps, or for every one with Always Drop It, as soon as its first step runs.
+static void throwAway(const times::Running& now) {
+    Reload& r = st.reload;
+    if (r.ditch == ditch::kAsked && ditch::g_state.load(std::memory_order_acquire) == ditch::kRefused) {
+        r.ditch = ditch::kRefused;
+        const char* const why = ditch::g_why.load(std::memory_order_relaxed);
+        logf("  the magazine is put away, not thrown: %s", why ? why : "?");
+    }
+    if (!(r.quick || magazineMode() == magazine::kAlwaysLost) || r.ditch != ditch::kNone || r.step < 0 || r.clipFirst <= 0) return;
+    r.ditch = now.done <= ditch::kLatest && ditch::ask(r.machine.at) ? ditch::kAsked : ditch::kRefused;
+    if (r.ditch == ditch::kRefused && ditch::g_hook > 0 && cfg.logReloads) logf("  too late to throw the magazine away: %.0f %% of the step was done", now.done * 100);
+}
+
+// Two taps: the rest of the reload is faster. One tap: the magazine is put away first. True: this frame's pace is set.
+static bool keepOrDrop(const times::Running& now, double secs) {
+    Reload& r = st.reload;
+    if (magazineMode() == magazine::kAsInGame || !magazine::has(kGuns[st.gun]) || r.fumble.happened() || r.inAt >= 0) return false;
+    throwAway(now);
+    if (magazineMode() != magazine::kByTaps) return false;
+    const bool into = r.step >= 0 && times::g_time[r.step].way == times::kInto;
+    if (!r.quick && st.timer - st.taps.twice >= 0 && st.timer - st.taps.twice < r.wall + cfg.magazine.windowMs && (r.step < 0 || into)) {
+        r.quick = true;
+        const double was = r.step >= 0 ? times::scaled(times::g_time[r.step].base[0]) : 0;
+        times::hurry(r.machine, now, clamp(percentOf(st.gun) * cfg.magazine.quick / 100, 10, 500));
+        if (r.stow.active()) wristBack();
+        r.stow.stage = magazine::Stow::kDone;
+        if (r.step >= 0) {
+            r.planned += (times::scaled(times::g_time[r.step].base[0]) - was) * (1 - now.done);
+            r.paced = true;
+            r.hands = times::handsLook();
+        }
+        if (cfg.logReloads) logf("  two taps: the magazine falls, and the reload goes on at %d %% (%.0f %% of its first step was done)", times::g_percent, now.done * 100);
+        throwAway(now);
+        return true;
+    }
+    if (r.quick || !into || !now.ours || now.done >= 1) return false;
+    if (r.stow.stage == magazine::Stow::kNone) r.stow.stage = r.clipFirst > 0 && cfg.magazine.stowMs > 0 ? magazine::Stow::kPlanned : magazine::Stow::kDone;
+    if (r.stow.stage == magazine::Stow::kDone) return false;
+    float hand[3];
+    const float zero[3] = {};
+    const double away = handAt(hand) ? apart(hand, zero) : -1, should = times::scaled(times::g_time[r.step].base[0]);
+    const bool was = r.stow.active();
+    const fumble::Move move = magazine::step(r.stow, cfg.magazine.stowMs, now.done, should, secs, away, 0.7);
+    if (!was && cfg.logReloads) {
+        if (r.stow.active()) logf("  one tap: the magazine is put away at %.0f %% of the step, the hand was %.0f cm out (%.0f at the gun)", now.done * 100, r.stow.high, r.stow.low);
+        else if (r.stow.stage == magazine::Stow::kDone) logf("  one tap: the hand never went to the belt, so nothing was put away (%.0f to %.0f cm)", r.stow.low, r.stow.high);
+    }
+    if (move.time <= 0) return false;
+    if (!was) r.planned += cfg.magazine.stowMs / 1000.0;
+    r.paced = true;
+    times::retime(r.machine, now, move.time);
+    wrist(move);
+    r.hands = times::handsLook();
+    return true;
 }
 
 // One frame of a reload. ms: since the last one.
 static void reloadGoesOn(double ms, int clip) {
     Reload& r = st.reload;
     r.wall += ms;
-    if (clip >= 0 && r.clipLast >= 0 && clip > r.clipLast && r.inAt < 0) r.inAt = r.wall;
+    if (clip >= 0 && r.clipLast >= 0 && clip > r.clipLast && r.inAt < 0) {
+        r.inAt = r.wall;
+        if (const int now = dropRounds(clip, r.clipLast); now >= 0) clip = now;
+    }
     if (clip >= 0) r.clipLast = clip;
     if (!r.machine) r.machine = times::machine();
     times::Running now;
@@ -463,12 +584,19 @@ static void reloadGoesOn(double ms, int clip) {
             const double began = r.wall - now.done * now.time * 1000.0;
             r.step = now.step;
             r.stepFrom = began > 0 ? began : 0;
+            if (r.ditch == ditch::kAsked && ditch::g_state.load(std::memory_order_acquire) == ditch::kDone) {  // it took the first step's place
+                r.ditch = ditch::kDone;
+                r.planned = r.stepFrom / 1000.0;
+                r.fumbledStep = -1;
+                if (cfg.logReloads) logf("  the magazine is thrown away: the reload of an empty gun plays from its beginning");
+            }
             r.planned += now.time + (now.ours ? times::g_copies->copy[now.step].second : times::g_time[now.step].base[1]);
             ++r.steps;
             if (r.fumbledStep < 0 && times::g_time[now.step].way != times::kOut) r.fumbledStep = r.steps;
         }
     }
     r.done = now.done;
+    if (keepOrDrop(now, ms / 1000.0)) return;
     if (r.step < 0 || r.steps != r.fumbledStep || !now.ours || now.done >= 1) return;
     const double own = times::g_time[r.step].base[0], should = times::scaled(times::g_time[r.step].base[0]);
     const bool before = r.fumble.happened();
@@ -491,7 +619,8 @@ static void reloadGoesOn(double ms, int clip) {
     if (!before) {
         r.planned += r.fumble.cost;
         if (cfg.logReloads)
-            logf("fumble with %s at %.0f %% of a step of %.2f s, for %.2f s, pulls back over %.0f ms of the movement%s", kGuns[st.gun].name, now.done * 100, should, r.fumble.cost, cfg.fumble.motion == fumble::kTriesAgain ? r.fumble.pull * own * 1000 : 0.0,
+            logf("fumble with %s at %.0f %% of a step of %.2f s, for %.2f s, pulls back over %.0f ms of the movement, %s%s", kGuns[st.gun].name, now.done * 100, should, r.fumble.cost, cfg.fumble.motion == fumble::kTriesAgain ? r.fumble.pull * own * 1000 : 0.0,
+                 fumble::kNames[r.fumble.kind],
                  r.hands ? "" : " (the hands can't be stopped now)");
     }
 }
@@ -520,6 +649,7 @@ static void frame() {
     npc::g_me.store(ped.valid() ? times::playerNumber() : 0, std::memory_order_relaxed);
     if (npc::set(g_npcOff ? 100 : cfg.npcSpeed, g_npcOff ? 0 : cfg.npcChance, cfg.fumble.costMs) && times::stand()) npc::report(now, cfg.logReloads);
     manual::set(!cfg.autoReload);
+    if (magazineMode() != magazine::kAsInGame) ditch::stand();
     const uint32_t weapon = ped.valid() ? heldWeapon(ped) : 0;
     const bool drawn = weapon != st.weapon;
     if (drawn) {
@@ -529,7 +659,9 @@ static void frame() {
         if (st.gun < 0) times::allBack();
     }
     if (st.gun < 0) return;
-    if (!cfg.enabled && !cfg.fumble.fumbles && !st.forced && !st.reload.on) {
+    if (magazineMode() == magazine::kByTaps && pressed(kReloadButton)) st.taps.press(now, cfg.magazine.windowMs);
+    if (cfg.click > 0 && !g_gunOff && !st.reload.on && pressed(kTrigger) && !reloading(ped) && roundsIn(ped) == 0) click::play(cfg.click);
+    if (magazineMode() == magazine::kAsInGame && !cfg.enabled && !cfg.fumble.fumbles && !st.forced && !st.reload.on) {
         times::allBack();
         return;
     }
@@ -543,7 +675,7 @@ static void frame() {
         r.on = true;
         r.clipFirst = r.clipLast = roundsIn(ped);
         if (manual::g_on.load(std::memory_order_relaxed) && cfg.logReloads) logf("automatic reload is off: %s", manual::pressedJustNow() ? "you asked for this one" : "the game began this one by itself");
-        fumble::plan(r.fumble, cfg.fumble, combat::g_now, static_cast<int>(dice(100)), static_cast<int>(dice(100)), st.forced);
+        fumble::plan(r.fumble, cfg.fumble, combat::g_now, static_cast<int>(dice(100)), static_cast<int>(dice(100)), static_cast<int>(dice(100)), st.forced);
         st.forced = false;
         reloadGoesOn(0, r.clipFirst);
     } else if (busy) {
@@ -560,8 +692,10 @@ static void frame() {
 static void onUnload() {  // a plugin reload: a fumble goes on at once, and every step after this one has the game's own time
     stepEnded();
     times::allBack();
+    ditch::forget();
     npc::off();
     manual::g_on.store(false, std::memory_order_relaxed);
+    click::stop();
 }
 
 static void scriptMain() {
@@ -598,6 +732,12 @@ static void KEROSENE_CALL onAuto(void*, int32_t v) { cfg.autoReload = v != 0; ch
 static void KEROSENE_CALL onLog(void*, int32_t v) { cfg.logReloads = v != 0; changed(); }
 static void KEROSENE_CALL onNumber(void* user, int32_t v) { *static_cast<int*>(user) = v; changed(); }
 static void KEROSENE_CALL onNpc(void* user, int32_t v) { g_npcOff = false; onNumber(user, v); }
+static void KEROSENE_CALL onGunPart(void* user, int32_t v) { g_gunOff = false; onNumber(user, v); }
+static void KEROSENE_CALL onVaried(void*, int32_t v) { cfg.fumble.varied = v != 0; changed(); }
+static void KEROSENE_CALL onClick(void* user, int32_t v) {  // so you hear how loud it is
+    onGunPart(user, v);
+    if (v > 0) click::play(v);
+}
 static void KEROSENE_CALL onGun(void* user, int32_t v) {
     GunState* g = static_cast<GunState*>(user);
     g->percent = v;
@@ -617,6 +757,11 @@ static void KEROSENE_CALL infoSpeed(void*, char* out, uint32_t cap) {
     else if (st.found == times::kNotFound) snprintf(out, cap, "not found for this gun");
     else snprintf(out, cap, "%d%%", percentOf(st.gun));
 }
+static void KEROSENE_CALL infoMagazine(void*, char* out, uint32_t cap) {
+    if (st.gun < 0) snprintf(out, cap, "-");
+    else if (!magazine::has(kGuns[st.gun])) snprintf(out, cap, "no magazine to drop");
+    else snprintf(out, cap, "%s", magazineMode() == magazine::kAsInGame ? "always kept" : magazineMode() == magazine::kAlwaysLost ? "always dropped" : "one tap keeps, two drop");
+}
 static void KEROSENE_CALL infoChance(void*, char* out, uint32_t cap) {
     if (!cfg.fumble.fumbles) snprintf(out, cap, "fumbles are off");
     else snprintf(out, cap, "%d%%%s", fumble::chanceNow(cfg.fumble, combat::g_now), combat::g_now ? " (in combat)" : "");
@@ -625,7 +770,7 @@ static void KEROSENE_CALL infoLast(void*, char* out, uint32_t cap) { snprintf(ou
 static void KEROSENE_CALL onEffectsOff(void*, const KeroEventV1*) {  // for this session only
     cfg.enabled = cfg.fumble.fumbles = false;
     cfg.autoReload = true;
-    g_npcOff = true;
+    g_npcOff = g_gunOff = true;
     if (g_api && g_autoItem) g_api->item_set_toggle(g_api->context, g_autoItem, 1);
     if (g_api && g_onItem) g_api->item_set_toggle(g_api->context, g_onItem, 0);
     if (g_api && g_fumbleItem) g_api->item_set_toggle(g_api->context, g_fumbleItem, 0);
@@ -651,32 +796,49 @@ static void buildMenu(const KeroseneApiV1* api) {
                 api->add_int(c, page, kGuns[i].name, "How fast it reloads: 100% is as in the game, 80% is slower, 125% is faster.", g_guns[i].percent, kMin, kMax, 5, "%d%%",
                              onGun, &g_guns[i]);
     }
-    api->add_header(c, main, "Fumbled Reloads");
-    g_fumbleItem = api->add_toggle(c, main, "Fumbled Reloads", "Now and then the magazine misses, and goes in after a moment. The reload always finishes.", cfg.fumble.fumbles ? 1 : 0, onFumbles, nullptr);
-    api->add_int(c, main, "Chance", "How many reloads in a hundred go wrong.", cfg.fumble.chance, 0, 100, 5, "%d%%", onNumber, &cfg.fumble.chance);
-    api->add_toggle(c, main, "Combat Stress", "While somebody is fighting you, and for 5 seconds after, reloads go wrong as often as set below.", cfg.fumble.stress ? 1 : 0, onStress, nullptr);
-    api->add_int(c, main, "Chance in Combat", "How many reloads in a hundred go wrong in a fight, with Combat Stress on.", cfg.fumble.stressChance, 0, 100, 5, "%d%%", onNumber, &cfg.fumble.stressChance);
-    api->add_info(c, main, "Chance Now", "The chance your next reload has.", infoChance, nullptr);
-    api->add_int(c, main, "Time Lost", "About how long it costs you. It varies by a third, up and down.", cfg.fumble.costMs, 200, 3000, 100, "%d ms", onNumber, &cfg.fumble.costMs);
-    api->add_action(c, main, "Fumble the Next Reload", "To try it: your next reload goes wrong for sure.", onNext, nullptr);
-    api->add_header(c, main, "NPCs");
-    api->add_int(c, main, "NPC Reload Speed", "How fast everybody else reloads, friends too. 100% is the game's.", cfg.npcSpeed, kMin, kMax, 5, "%d%%", onNpc, &cfg.npcSpeed);
-    api->add_int(c, main, "NPC Fumble Chance", "How many of their reloads in a hundred take longer, by about the Time Lost above. 0% is off.", cfg.npcChance, 0, 100, 5, "%d%%", onNpc,
-                 &cfg.npcChance);
+    api->add_header(c, main, "More");
+    if (const KeroMenu page = api->menu_create(c, "Magazine and Trigger")) {
+        api->add_link(c, main, "Magazine and Trigger", "What happens to the old magazine, and the click of an empty gun.", page);
+        static const char* const kModes[] = {"As in the Game", "Always Drop It", "Tap Keeps, Two Drop"};
+        api->add_list(c, page, "Old Magazine", "As in the Game: no round is ever lost. Always Drop It: it is thrown away with the rounds left in it. Tap Keeps, Two Drop: one tap of the "
+                      "reload button puts it away, two taps throw it away with its rounds for a faster reload.", kModes, 3, cfg.magazine.mode, onGunPart, &cfg.magazine.mode);
+        api->add_int(c, page, "Putting It Away Takes", "One tap, with rounds left in the magazine: how much longer the reload takes. 0 is no longer.", cfg.magazine.stowMs, 0, 1500, 100, "%d ms",
+                     onGunPart, &cfg.magazine.stowMs);
+        api->add_int(c, page, "Speed After Two Taps", "How fast the reload goes on when you drop the magazine. 100% is no faster.", cfg.magazine.quick, 100, 200, 5, "%d%%", onGunPart,
+                     &cfg.magazine.quick);
+        api->add_int(c, page, "Two Taps Within", "How close together two taps have to be.", cfg.magazine.windowMs, 150, 800, 50, "%d ms", onGunPart, &cfg.magazine.windowMs);
+        api->add_info(c, page, "Gun in Hand", "What a reload of this gun does with its magazine. Guns loaded round by round have none.", infoMagazine, nullptr);
+        api->add_int(c, page, "Empty Gun Click", "How loud an empty gun clicks when you pull the trigger. 0% is off.", cfg.click, 0, 100, 10, "%d%%", onClick, &cfg.click);
+    }
+    if (const KeroMenu page = api->menu_create(c, "Fumbled Reloads")) {
+        api->add_link(c, main, "Fumbled Reloads", "Reloads that go wrong: how often, in a fight, and what they look like.", page);
+        g_fumbleItem = api->add_toggle(c, page, "Fumbled Reloads", "Now and then the magazine misses, and goes in after a moment. The reload always finishes.", cfg.fumble.fumbles ? 1 : 0, onFumbles, nullptr);
+        api->add_int(c, page, "Chance", "How many reloads in a hundred go wrong.", cfg.fumble.chance, 0, 100, 5, "%d%%", onNumber, &cfg.fumble.chance);
+        api->add_toggle(c, page, "Combat Stress", "While somebody is fighting you, and for 5 seconds after, reloads go wrong as often as set below.", cfg.fumble.stress ? 1 : 0, onStress, nullptr);
+        api->add_int(c, page, "Chance in Combat", "How many reloads in a hundred go wrong in a fight, with Combat Stress on.", cfg.fumble.stressChance, 0, 100, 5, "%d%%", onNumber, &cfg.fumble.stressChance);
+        api->add_info(c, page, "Chance Now", "The chance your next reload has.", infoChance, nullptr);
+        api->add_int(c, page, "Time Lost", "About how long it costs you. It varies, more so with Varied Fumbles.", cfg.fumble.costMs, 200, 3000, 100, "%d ms", onNumber, &cfg.fumble.costMs);
+        api->add_action(c, page, "Fumble the Next Reload", "To try it: your next reload goes wrong for sure.", onNext, nullptr);
+        api->add_header(c, page, "What It Looks Like");
+        api->add_toggle(c, page, "Varied Fumbles", "On: a quick bump, one failed try, a longer struggle, or two failed tries. Off: always one failed try.", cfg.fumble.varied ? 1 : 0, onVaried, nullptr);
+        static const char* const kMotion[] = {"Tries Again", "Stops Short"};
+        api->add_list(c, page, "Fumble Motion", "Tries Again: the magazine catches on the edge, the hand pulls back a little and tries again. "
+                      "Stops Short: the hand only waits.", kMotion, 2, cfg.fumble.motion, onNumber, &cfg.fumble.motion);
+        api->add_int(c, page, "Pull Back", "How far the hand comes out again before the second try.", cfg.fumble.pullCm, 1, 10, 1, "%d cm", onNumber, &cfg.fumble.pullCm);
+        api->add_int(c, page, "Fumble Starts Early", "How long before the magazine is in the hand stops. Raise it if the magazine is already in.", cfg.fumble.earlyMs, 0, 1000,
+                     50, "%d ms", onNumber, &cfg.fumble.earlyMs);
+    }
+    if (const KeroMenu page = api->menu_create(c, "NPCs")) {
+        api->add_link(c, main, "NPCs", "How everybody else reloads.", page);
+        api->add_int(c, page, "NPC Reload Speed", "How fast everybody else reloads, friends too. 100% is the game's.", cfg.npcSpeed, kMin, kMax, 5, "%d%%", onNpc, &cfg.npcSpeed);
+        api->add_int(c, page, "NPC Fumble Chance", "How many of their reloads in a hundred take longer, by about the Time Lost of your own fumbles. 0% is off.", cfg.npcChance, 0, 100, 5,
+                     "%d%%", onNpc, &cfg.npcChance);
+    }
     api->add_header(c, main, "Gun in Hand");
     api->add_info(c, main, "Gun", "The gun you hold now.", infoGun, nullptr);
     api->add_info(c, main, "Speed", "The reload speed set for it now.", infoSpeed, nullptr);
     api->add_info(c, main, "Last Reload", "How long your last reload took.", infoLast, nullptr);
-    if (const KeroMenu adv = api->menu_create(c, "Immersive Reload: Advanced")) {
-        api->add_link(c, main, "Advanced", "What a fumble looks like, its timing, and the log.", adv);
-        static const char* const kMotion[] = {"Tries Again", "Stops Short"};
-        api->add_list(c, adv, "Fumble Motion", "Tries Again: the magazine catches on the edge, the hand pulls back a little and tries again. "
-                      "Stops Short: the hand only waits.", kMotion, 2, cfg.fumble.motion, onNumber, &cfg.fumble.motion);
-        api->add_int(c, adv, "Pull Back", "How far the hand comes out again before the second try.", cfg.fumble.pullCm, 1, 10, 1, "%d cm", onNumber, &cfg.fumble.pullCm);
-        api->add_int(c, adv, "Fumble Starts Early", "How long before the magazine is in the hand stops. Raise it if the magazine is already in.", cfg.fumble.earlyMs, 0, 1000,
-                     50, "%d ms", onNumber, &cfg.fumble.earlyMs);
-        api->add_toggle(c, adv, "Log Reloads", "Writes every reload and how long it took to ViceHook.log.", cfg.logReloads ? 1 : 0, onLog, nullptr);
-    }
+    api->add_toggle(c, main, "Log Reloads", "Writes every reload and how long it took to ViceHook.log.", cfg.logReloads ? 1 : 0, onLog, nullptr);
     if (KEROSENE_API_HAS(api, subscribe)) {
         api->subscribe(c, KEROSENE_EVENT_EFFECTS_OFF, onEffectsOff, nullptr);
         api->subscribe(c, KEROSENE_EVENT_MENU_CLOSED, onMenuClosed, nullptr);
