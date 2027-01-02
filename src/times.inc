@@ -123,6 +123,8 @@ static uintptr_t tableOf(const Gun& g, uint32_t hash) {
 static bool sane(float v) { return v >= kShortest && v <= kLongest; }
 static float scaled(float base) { return g_percent == 100 ? base : base * 100.0f / static_cast<float>(g_percent); }
 
+static uintptr_t forOthers(uintptr_t machine, uintptr_t step, uintptr_t record);  // npc.inc
+
 // Runs in the game, on whatever thread a step begins.
 using Choose = uintptr_t(__fastcall*)(uintptr_t machine, uintptr_t step, uintptr_t set);
 static Choose g_choose = nullptr;
@@ -131,7 +133,8 @@ static uintptr_t __fastcall onChoose(uintptr_t machine, uintptr_t step, uintptr_
     const uintptr_t record = g_choose(machine, step, set);
     Copies* const c = g_copies;
     const uint32_t gun = c->gun.load(std::memory_order_acquire);
-    if (!record || !gun || *reinterpret_cast<const uint32_t*>(machine + 4) != gun) return record;
+    if (!record) return record;
+    if (!gun || *reinterpret_cast<const uint32_t*>(machine + 4) != gun) return forOthers(machine, step, record);
     const int n = c->count.load(std::memory_order_acquire);
     for (int i = 0; i < n; ++i)
         if (c->from[i] == record) return reinterpret_cast<uintptr_t>(&c->copy[i]);
@@ -234,6 +237,10 @@ static bool readTable(uintptr_t table) {
 }
 
 // ---- the gun's machine: which step is running, and how far it is
+static uint32_t playerNumber() {  // 0: there is none
+    const uintptr_t ped = known() ? get<uintptr_t>(g_base + kPlayer) : 0;
+    return ped ? get<uint32_t>(ped + 0x9C) : 0;
+}
 static uintptr_t partOf(uintptr_t ped, uint32_t slot) {
     const uint32_t id = get<uint32_t>(ped + 0x9C), wide = get<uint32_t>(g_base + kPartsWide);
     if ((id & 0x3E0000) != 0x60000 || slot >= wide || wide > 1000) return 0;

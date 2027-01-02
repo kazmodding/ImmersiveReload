@@ -1,10 +1,11 @@
-// ImmersiveReload.asi - reload speed per weapon, and reloads that can go wrong, for GTA VI under LarpCity + ViceHook.
+// ImmersiveReload.asi - reload speed per weapon, and reloads that can go wrong, for GTA VI under ViceHook (LarpCity, CNF 2.0).
 // Copyright (C) 2026 kaz. SPDX-License-Identifier: GPL-3.0-or-later
 //
 // How it works: the game has a time for every step of a gun's reload, and the gun, the hands and the game's own clock all follow
 // it. When a step of the gun in your hand begins, the mod answers the game's question for that time with the one you chose
 // (times.inc). A fumble makes the step in which the magazine goes in very long for a moment, so the hand stops and then goes on
-// (fumble.inc), and the reload always finishes by itself.
+// (fumble.inc), and the reload always finishes by itself. NPCs can have a speed and a chance of their own (npc.inc), and an empty
+// gun can wait for you instead of reloading by itself (manual.inc).
 //
 // Two parts: a ViceHook script, which works with or without Kerosene, and a Kerosene addon (Addons > Immersive Reload) that
 // changes the settings live and writes them back to ImmersiveReload.ini. No hotkeys.
@@ -25,7 +26,7 @@
 
 #include "../include/kerosene_addon.h"
 
-#define IMMERSIVERELOAD_VERSION "0.4.1"
+#define IMMERSIVERELOAD_VERSION "0.5.0"
 
 // ---------------------------------------------------------------------------
 // ViceHook (resolved at run time)
@@ -161,6 +162,8 @@ constexpr int kMin = 25, kMax = 300;
 static HMODULE g_module;
 #include "times.inc"
 #include "fumble.inc"
+#include "npc.inc"
+#include "manual.inc"
 
 struct GunState {
     int percent = 100;
@@ -173,12 +176,15 @@ static struct Config {
     bool enabled = true;
     int all = 100;
     fumble::Settings fumble;
+    bool autoReload = true;  // as in the game: an empty gun reloads by itself
+    int npcSpeed = 100, npcChance = 0;
     bool logReloads = true;
 } cfg;
 
 static std::wstring g_ini;
 static ULONGLONG g_lastChange = 0;
 static const KeroseneApiV1* g_api = nullptr;
+static bool g_npcOff = false;  // "Turn Everything Off" was chosen: their numbers stay, but don't count
 
 static int clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 static int iniInt(const wchar_t* sec, const wchar_t* key, int def, int lo, int hi) {
@@ -204,6 +210,9 @@ static void loadConfig() {
     cfg.fumble.motion = iniInt(L"general", L"fumble_motion", 0, 0, 1);
     cfg.fumble.pullCm = iniInt(L"general", L"fumble_pull", 4, 1, 10);
     cfg.fumble.earlyMs = iniInt(L"general", L"fumble_early", 150, 0, 1000);
+    cfg.autoReload = iniInt(L"general", L"auto_reload", 1, 0, 1) != 0;
+    cfg.npcSpeed = iniInt(L"general", L"npc_speed", 100, kMin, kMax);
+    cfg.npcChance = iniInt(L"general", L"npc_fumble_chance", 0, 0, 100);
     cfg.logReloads = iniInt(L"general", L"log_reloads", 1, 0, 1) != 0;
     for (int i = 0; i < kGunCount; ++i) {
         wchar_t key[16];
@@ -241,11 +250,16 @@ static void saveConfig() {
                      "fumble_pull = %d\r\n"
                      "; how long before the magazine is in the hand stops, in milliseconds at the game's own speed\r\n"
                      "fumble_early = %d\r\n"
+                     "; 1 = an empty gun reloads by itself, as in the game, 0 = it waits until you press reload\r\n"
+                     "auto_reload = %d\r\n"
+                     "; NPCs: the speed of their reloads in percent (100 = the game's own), and how many in a hundred go wrong\r\n"
+                     "npc_speed = %d\r\n"
+                     "npc_fumble_chance = %d\r\n"
                      "; 1 = write every reload to ViceHook.log\r\n"
                      "log_reloads = %d\r\n\r\n"
                      "; Reload speed of each gun in percent: 100 = as in the game, 80 = slower, 125 = faster\r\n"
                      "[guns]\r\n",
-                     cfg.enabled, cfg.all, f.fumbles, f.chance, f.stress, f.stressChance, f.costMs, f.motion, f.pullCm, f.earlyMs, cfg.logReloads);
+                     cfg.enabled, cfg.all, f.fumbles, f.chance, f.stress, f.stressChance, f.costMs, f.motion, f.pullCm, f.earlyMs, cfg.autoReload, cfg.npcSpeed, cfg.npcChance, cfg.logReloads);
     for (int p = 0; p < kPageCount; ++p) {
         n += snprintf(text + n, sizeof(text) - n, "; %s\r\n", kPages[p]);
         for (int i = 0; i < kGunCount; ++i)
@@ -503,6 +517,9 @@ static void frame() {
     st.timer = now;
     if (ms < 0 || ms > 1000) ms = 0;  // a save was loaded, or the first frame
     const Entity ped = playerPed();
+    npc::g_me.store(ped.valid() ? times::playerNumber() : 0, std::memory_order_relaxed);
+    if (npc::set(g_npcOff ? 100 : cfg.npcSpeed, g_npcOff ? 0 : cfg.npcChance, cfg.fumble.costMs) && times::stand()) npc::report(now, cfg.logReloads);
+    manual::set(!cfg.autoReload);
     const uint32_t weapon = ped.valid() ? heldWeapon(ped) : 0;
     const bool drawn = weapon != st.weapon;
     if (drawn) {
@@ -525,6 +542,7 @@ static void frame() {
         if (!busy) return;
         r.on = true;
         r.clipFirst = r.clipLast = roundsIn(ped);
+        if (manual::g_on.load(std::memory_order_relaxed) && cfg.logReloads) logf("automatic reload is off: %s", manual::pressedJustNow() ? "you asked for this one" : "the game began this one by itself");
         fumble::plan(r.fumble, cfg.fumble, combat::g_now, static_cast<int>(dice(100)), static_cast<int>(dice(100)), st.forced);
         st.forced = false;
         reloadGoesOn(0, r.clipFirst);
@@ -542,6 +560,8 @@ static void frame() {
 static void onUnload() {  // a plugin reload: a fumble goes on at once, and every step after this one has the game's own time
     stepEnded();
     times::allBack();
+    npc::off();
+    manual::g_on.store(false, std::memory_order_relaxed);
 }
 
 static void scriptMain() {
@@ -568,14 +588,16 @@ static void scriptMain() {
 // ---------------------------------------------------------------------------
 // Kerosene: Addons > Immersive Reload
 // ---------------------------------------------------------------------------
-static KeroItem g_onItem = 0, g_fumbleItem = 0;
+static KeroItem g_onItem = 0, g_fumbleItem = 0, g_autoItem = 0;
 
 static void changed() { touched(); }
 static void KEROSENE_CALL onEnabled(void*, int32_t v) { cfg.enabled = v != 0; changed(); }
 static void KEROSENE_CALL onFumbles(void*, int32_t v) { cfg.fumble.fumbles = v != 0; changed(); }
 static void KEROSENE_CALL onStress(void*, int32_t v) { cfg.fumble.stress = v != 0; changed(); }
+static void KEROSENE_CALL onAuto(void*, int32_t v) { cfg.autoReload = v != 0; changed(); }
 static void KEROSENE_CALL onLog(void*, int32_t v) { cfg.logReloads = v != 0; changed(); }
 static void KEROSENE_CALL onNumber(void* user, int32_t v) { *static_cast<int*>(user) = v; changed(); }
+static void KEROSENE_CALL onNpc(void* user, int32_t v) { g_npcOff = false; onNumber(user, v); }
 static void KEROSENE_CALL onGun(void* user, int32_t v) {
     GunState* g = static_cast<GunState*>(user);
     g->percent = v;
@@ -602,6 +624,9 @@ static void KEROSENE_CALL infoChance(void*, char* out, uint32_t cap) {
 static void KEROSENE_CALL infoLast(void*, char* out, uint32_t cap) { snprintf(out, cap, "%s", st.last); }
 static void KEROSENE_CALL onEffectsOff(void*, const KeroEventV1*) {  // for this session only
     cfg.enabled = cfg.fumble.fumbles = false;
+    cfg.autoReload = true;
+    g_npcOff = true;
+    if (g_api && g_autoItem) g_api->item_set_toggle(g_api->context, g_autoItem, 1);
     if (g_api && g_onItem) g_api->item_set_toggle(g_api->context, g_onItem, 0);
     if (g_api && g_fumbleItem) g_api->item_set_toggle(g_api->context, g_fumbleItem, 0);
 }
@@ -613,6 +638,7 @@ static void buildMenu(const KeroseneApiV1* api) {
     if (!main) return;
     g_onItem = api->add_toggle(c, main, "Change Reload Speeds", "The guns in your hand reload at the speeds set here. Off: the game's own.", cfg.enabled ? 1 : 0, onEnabled, nullptr);
     api->add_int(c, main, "All Guns", "The speed of every reload, on top of each gun's own number. 100% is the game's.", cfg.all, kMin, kMax, 5, "%d%%", onNumber, &cfg.all);
+    g_autoItem = api->add_toggle(c, main, "Automatic Reload", "On: an empty gun reloads by itself, as in the game. Off: it waits until you press reload.", cfg.autoReload ? 1 : 0, onAuto, nullptr);
     api->add_header(c, main, "Guns");
     for (int p = 0; p < kPageCount; ++p) {
         const KeroMenu page = api->menu_create(c, kPages[p]);
@@ -633,6 +659,10 @@ static void buildMenu(const KeroseneApiV1* api) {
     api->add_info(c, main, "Chance Now", "The chance your next reload has.", infoChance, nullptr);
     api->add_int(c, main, "Time Lost", "About how long it costs you. It varies by a third, up and down.", cfg.fumble.costMs, 200, 3000, 100, "%d ms", onNumber, &cfg.fumble.costMs);
     api->add_action(c, main, "Fumble the Next Reload", "To try it: your next reload goes wrong for sure.", onNext, nullptr);
+    api->add_header(c, main, "NPCs");
+    api->add_int(c, main, "NPC Reload Speed", "How fast everybody else reloads, friends too. 100% is the game's.", cfg.npcSpeed, kMin, kMax, 5, "%d%%", onNpc, &cfg.npcSpeed);
+    api->add_int(c, main, "NPC Fumble Chance", "How many of their reloads in a hundred take longer, by about the Time Lost above. 0% is off.", cfg.npcChance, 0, 100, 5, "%d%%", onNpc,
+                 &cfg.npcChance);
     api->add_header(c, main, "Gun in Hand");
     api->add_info(c, main, "Gun", "The gun you hold now.", infoGun, nullptr);
     api->add_info(c, main, "Speed", "The reload speed set for it now.", infoSpeed, nullptr);
@@ -672,7 +702,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
 KEROSENE_EXPORT void KEROSENE_CALL kerosene_addon_shutdown(void) {
     if (g_lastChange) saveConfig();
     g_api = nullptr;
-    g_onItem = g_fumbleItem = 0;
+    g_onItem = g_fumbleItem = g_autoItem = 0;
 }
 }
 

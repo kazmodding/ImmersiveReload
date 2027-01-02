@@ -158,6 +158,20 @@ int wmain(int, wchar_t** v) {
     g_off(nullptr, nullptr); frames(100); check(untouched() && about(reload(0), normal, 0.08) && row("Fumbled Reloads").value == 0, "Turn Everything Off: as in the game");
     var<int>("g_there") = 0; frames(200); check(untouched(), "no player: nothing changed"); var<int>("g_there") = 1; stop();
 
+    puts("-- NPCs"); start(); hold(duke); set("Fumbled Reloads", 1); set("Chance", 0); set("Change Reload Speeds", 1); set("Duke 556", 100); frames(100);
+    check(untouched(), "out of the box: theirs are the game's"); set("NPC Reload Speed", 50); frames(100);
+    check(about(time_(0, in0, 0, 1), 3.1, 1e-3) && about(time_(0, out0, 0, 1), 1.5, 1e-3) && about(time_(0, notReload, 0, 1), 1.30, 1e-4), "50 %: their reload takes twice as long, nothing else does");
+    check(about(time_(0, in0), 1.55, 1e-4) && table(0, in0) == 1.55f, "yours and the table stay"); set("Duke 556", 200); frames(100); check(about(time_(0, in0), 0.775, 1e-3) && about(time_(0, in0, 0, 1), 3.1, 1e-3), "each has its own speed");
+    set("Duke 556", 100); set("NPC Reload Speed", 100); set("NPC Fumble Chance", 100); set("Time Lost", 1000); frames(100); t = time_(0, in0, 0, 1); check(t > 1.55 + 0.69 && t < 1.55 + 1.31 && about(time_(0, out0, 0, 1), 0.75, 1e-4) && about(time_(0, in0), 1.55, 1e-4), "chance 100: only the step with the magazine is longer, and only theirs", num(t));
+    hold(0x9C); t = time_(0, in0, 0, 1); check(t > 2.2, "whatever you hold", num(t)); hold(duke); g_off(nullptr, nullptr); frames(100); check(untouched(), "Turn Everything Off: the game's"); check(row("Automatic Reload").value == 1, "and guns reload by themselves");
+    set("NPC Fumble Chance", 0); set("NPC Reload Speed", 80); frames(1500); stop(); check(untouched(), "unloaded: the game's"); check(GetPrivateProfileIntW(L"general", L"npc_speed", 0, ini.c_str()) == 80, "saved");
+
+    puts("-- automatic reload"); start(); hold(duke); set("NPC Reload Speed", 100); set("Chance", 0); frames(100); var<int>("g_auto") = 1;
+    const auto starts = [&](int ms) { var<int>("g_reloading") = 0; frames(300); var<int>("g_rounds") = 0; frames(ms); return var<int>("g_reloading") != 0; };
+    check(starts(100), "on: an empty gun reloads by itself"); set("Automatic Reload", 0); frames(100); check(!starts(3000), "off: it waits"); check(var<int>("g_before") == var<int>("g_after"), "the rest of the game's function still runs");
+    var<int>("g_pressed") = 1; frames(60); check(var<int>("g_reloading") != 0, "the button reloads"); var<int>("g_pressed") = 0; while (var<int>("g_reloading")) frames(1); check(var<int>("g_rounds") == 30, "to the end"); check(log().find("you asked for this one") != std::string::npos, "the log says so");
+    var<int>("g_foreign") = 1; check(starts(100), "somebody else isn't touched"); var<int>("g_foreign") = 0; set("Automatic Reload", 1); frames(100); check(starts(100), "on again: by itself"); var<int>("g_auto") = 0; while (var<int>("g_reloading")) frames(1); stop();
+
     puts("-- another game version"); var<uint32_t>("g_version") = 1; start(); hold(duke); set("Duke 556", 50); frames(1200); check(untouched() && says("Speed") == "this game version isn't known", "changes nothing, and says so"); stop();
     var<uint32_t>("g_version") = 1794606036; var<int>("g_refuse") = 1; start(); hold(duke); check(says("Speed") == "the game's own", "switched off: the menu says so", says("Speed")); set("Change Reload Speeds", 1); frames(1200); check(untouched() && says("Speed") == "can't be changed", "ViceHook refuses: changes nothing, and says so", says("Speed")); stop();
     puts(bad ? "FAIL" : "PASS"); return bad;

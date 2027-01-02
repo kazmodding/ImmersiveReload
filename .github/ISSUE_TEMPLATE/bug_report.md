@@ -17,7 +17,7 @@ labels: bug
 **Versions**
 - Immersive Reload:
 - Kerosene and ViceHook:
-- larp (or none):
+- LarpCity or CNF, and its version:
 - Game build (1.0.2.1 is the supported one):
 
 **The log**

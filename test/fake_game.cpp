@@ -21,13 +21,14 @@ static void CALLBACK run(void* p) { ((Script*)p)->main(); for (;;) SwitchToFiber
 E void scriptRegister(HMODULE m, void (*f)()) { g_s = {m, f, nullptr, nullptr}; }
 E void scriptUnregister(HMODULE) { if (g_s.fiber) DeleteFiber(g_s.fiber); g_s = {}; }
 E void unloadHandlerRegister(HMODULE, void (*f)()) { g_s.unload = f; }
+static void *g_detourWants;  // and of the question whether the player should reload
 static void *g_detour, *g_detourHand, *g_detourGun;  // what a plugin put in front of the game's choice of a record
 E int g_refuse = 0;  // 1: no hooks at all, 2: none for the pace of clips
 E int g_wristSet = 0; E double g_wristMost = 0;  // degrees
 struct Who { uint64_t a, b; };
 E BOOL pedBoneRotationSet(Who w, int bone, float x, float y, float z) { if (!w.a || bone != 0x872E) return FALSE; g_wristSet = 1; for (float v : {x, y, z}) if (std::fabs(v) > g_wristMost) g_wristMost = std::fabs(v); return TRUE; }
 E void pedBoneRotationClear(Who, int bone) { if (bone == 0x872E) g_wristSet = 0; }
-E void leave() { if (g_s.unload) g_s.unload(); g_detour = g_detourHand = g_detourGun = nullptr; g_wristSet = 0; }  // what a plugin reload does before unloading
+E void leave() { if (g_s.unload) g_s.unload(); g_detour = g_detourHand = g_detourGun = g_detourWants = nullptr; g_wristSet = 0; }  // what a plugin reload does before unloading
 E void scriptWait(DWORD) { SwitchToFiber(g_host); }
 E uint32_t g_version = 1794606036;
 E uint32_t getGameVersion() { return g_version; }
@@ -130,12 +131,25 @@ static double timeNow();
 static float __fastcall handItself(uintptr_t, uintptr_t b, uintptr_t c, uint32_t d, uint64_t e) { return b == 2 && c == 3 && d == 4 && (e & 0xFF) == 5 ? pace() / (float)timeNow() : 99.0f; }
 static void __fastcall gunItself(uintptr_t, uint8_t* fresh, float* first, float*) { const float v = (float)(1 / timeNow()); if (v != first[1]) first[1] = v, fresh[8] = 1; }
 static uintptr_t __fastcall whose(uintptr_t part) { return *(uintptr_t*)(part + 0x10); }
+// Should the player reload? Only asked with g_auto = 1. g_foreign: the stance of somebody who isn't the player.
+E int g_auto = 0, g_pressed = 0, g_before = 0, g_after = 0, g_foreign = 0;
+E int g_rounds;
+E int g_reloading;
+E void startReload();
+static uint8_t g_other[0x100];
+static uintptr_t g_asks[4];
+static bool __fastcall pressedItself(uint32_t who) { return who == 0x460001 && g_pressed; }
+static void __fastcall beforeItself(uintptr_t) { ++g_before; }
+static void __fastcall afterItself(uintptr_t) { ++g_after; }
+static void __fastcall wantsItself(uintptr_t s) { beforeItself(s); if (!g_reloading && (pressedItself(0x460001) || g_rounds == 0)) startReload(); afterItself(s); }
+static const uint8_t kWantsBytes[24] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xCE, 0xE8, 0xC2, 0x02, 0x00, 0x00, 0x48, 0x8B, 0x46, 0x08, 0x8B, 0x88, 0x9C, 0x00, 0x00, 0x00};
 E int hookInstall(HMODULE, void* target, void* detour, void** original, const void* expected, int size) {
     uint8_t* const base = (uint8_t*)getGameBase();
     for (int i = 0; i < 5; ++i) if (((uint8_t*)target)[i] == 0xC5 || ((uint8_t*)target)[i] == 0xC4) return 0;  // what the hook can't move
     if (((uint8_t*)target)[4] == 0xC5) return 0;
     if (g_refuse != 2 && !g_refuse && !g_detourHand && target == base + 0x1255C60 && !memcmp(target, expected, size)) { *original = (void*)handItself; g_detourHand = detour; return 8; }
     if (!g_refuse && !g_detourGun && target == base + 0x7F7240 && !memcmp(target, expected, size)) { *original = (void*)gunItself; g_detourGun = detour; return 9; }
+    if (g_refuse != 1 && !g_detourWants && target == base + 0x56C4DE0 && !memcmp(target, expected, size)) { *original = (void*)wantsItself; g_detourWants = detour; return 10; }
     if (g_refuse == 1 || g_detour || target != (uint8_t*)getGameBase() + 0x4EAF00 || memcmp(target, expected, size)) return 0;
     *original = (void*)chooseItself;
     g_detour = detour;
@@ -168,6 +182,11 @@ E void* getGameBase() {
     auto* wf = &whose;
     memcpy(w + 2, &wf, 8);
     put(p, 0x4DB7A60, w, sizeof w);
+    put(p, 0x56C4DE0, kWantsBytes, sizeof kWantsBytes);
+    auto* pf = &pressedItself; memcpy(w + 2, &pf, 8); put(p, 0xBC4670, w, sizeof w);
+    auto* bf = &beforeItself; memcpy(w + 2, &bf, 8); put(p, 0x56C50B0, w, sizeof w);
+    auto* af = &afterItself; memcpy(w + 2, &af, 8); put(p, 0x56C5530, w, sizeof w);
+    *(uint32_t*)(g_other + 0x9C) = 0x20002;
     // the player: index 1 in the list of peds, with its parts 0x33 and 0x4B
     *(uint32_t*)(g_ped + 0x9C) = 0x460001;
     memset(g_index, 0xFF, sizeof g_index);
@@ -259,6 +278,7 @@ E void tick(int ms) {
     const int gun = held();
     g_stance.at<uint32_t>(4) = gun < 0 ? 0x1FFFF : 0x160001 + gun;
     if (gun >= 0) g_machine[gun + 1].at<Table*>(0x58) = &g_tab[g_place][tableIndex(gun)];
+    if (g_auto && gun >= 0) { g_asks[1] = (uintptr_t)(g_foreign ? g_other : g_ped); (g_detourWants ? (void(__fastcall*)(uintptr_t))g_detourWants : wantsItself)((uintptr_t)g_asks); }
     if (g_run && (!g_reloading || gun < 0 || g_run != &g_machine[gun + 1])) rest();  // cancelled
     if (g_run) {
         g_wall += ms;
